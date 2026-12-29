@@ -128,6 +128,24 @@ def test_a_cursor_inside_an_entry_finds_the_next_entry(conduit):
     assert _step(sock._read_river_delta()["topology"])["timestep"] == 2
 
 
+def test_an_entry_with_every_fired_nodes_vector_reaches_the_encoder_whole(conduit):
+    # [2026-12-29 14:44] the mind's entry carries each fired node's own vector (an eighth field). Nothing of it is left
+    # out on the way in: the entry object itself is handed over, and the wheel's own feature reader still takes it.
+    import msgpack
+    import ng_tract
+    import numpy as np
+    write, tract, cursor = conduit
+    vecs = [np.full(768, i / 10.0, dtype="<f4").tobytes() for i in range(40)] + [None]
+    raw = msgpack.packb({"timestep": 9, "fired_node_ids": ["n%d" % i for i in range(41)], "fired_hyperedge_ids": ["h"],
+                         "synapses_pruned": 1, "synapses_sprouted": 2, "predictions_confirmed": 3, "predictions_surprised": 4,
+                         "fired_node_embeddings": vecs}, use_bin_type=True)
+    ng_tract.deposit_topology(raw, "neurograph", [tract])
+    entry = ProtoUniBrainSocket()._read_river_delta()["topology"]
+    assert type(entry).__name__ == "PyTopologyEntry" and bytes(entry.raw()) == raw, "the entry is handed over whole"
+    assert _step(entry)["fired_node_embeddings"] == vecs and len(_step(entry)["fired_node_ids"]) == 41
+    assert len(ng_tract.extract_topology_features(entry, 8)[1]) == 8
+
+
 def test_a_fully_read_long_conduit_is_emptied_and_the_writer_goes_on(conduit, monkeypatch):
     write, tract, cursor = conduit
     monkeypatch.setattr(pbs, "_CONDUIT_EMPTY_BYTES", 200)
