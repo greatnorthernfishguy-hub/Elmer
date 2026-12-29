@@ -9,6 +9,30 @@ Runs alongside the frozen BrainSocket. The frozen one is the stable
 reference. This one is alive and learning.
 
 # ---- Changelog ----
+# [2026-12-29 13:28] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 PART B) -- the body reads its own mind's conduit again
+#   What: (1) _read_river_delta() (same name, restored in place: LAW 3) reads tracts/neurograph/proto_unibrain.tract
+#             from its cursor (proto_unibrain.cursor), as the #249/#251 reader did, with their fixes kept: the
+#             magic scan b"TB", the cursor, a failure said at ERROR. It returns the NEWEST topology entry itself
+#             (the wheel's PyTopologyEntry), so the encoder's Rust path (extract_topology_features) is the one taken;
+#             #251 turned the entry into a dict, which sent it down the encoder's slow dict path.
+#         (2) The Commons bucket (get_commons().bucket_recent) and the re-embedding of Commons text with ng_embed
+#             are REMOVED from the body's intake: _RIVER_BUCKET_LIMIT, the watermark _river_since and
+#             _river_row_vector are gone (the F0 tool that shared _river_row_vector now carries its own copy).
+#         (3) New counts: _river_passed (entries read off the conduit that the encoder did not get, because it takes
+#             one entry a forward and this cycle read more than one), _river_emptied (times the read conduit was emptied).
+#         (4) Once everything on the conduit is read and it is at least _CONDUIT_EMPTY_BYTES long, it is emptied
+#             under the tract's own lock, so the mind's writer (which stops at a size bound) can go on.
+#   Why:  Josh 2026-12-29: a part of the mind is connected to the mind directly; the Commons is not for the mind's
+#         own experiences. Since 2026-10-11 the body was grown on re-embedded tool-result and turn text. The mind
+#         now writes what each of its steps did on this conduit (NeuroGraph ng_topology_delta.py).
+#   How:  the path comes from core.instance_paths.tracts_root() (ET_TRACTS_DIR). The read holds the tract's flock
+#         shared, so it never ends inside a frame being written. The cursor is written through a temp file and
+#         os.replace. A cursor past the end of the file (the file was emptied or replaced) restarts at 0 with a
+#         WARNING. Emptying = flock exclusive on the inode the writer locks, re-check that the path is still that
+#         inode and that nothing was appended since the read, ftruncate(0), cursor to 0; the writer appends
+#         (O_APPEND) at the new end. No existing emptier could be used: the only one is NGTractBridge._compact_tract
+#         in the vendored bridge, a method bound to a bridge instance and to the bridge's own cursor file.
+#         NOT built here (it waits for a ruling): the body's own Cricket-rimmed bucket between this read and the encoder.
 # [2026-10-14] Claude Code (Opus 5.5, lane atomic-saves) — a failed restore keeps the files instead of saving over them
 #   What: when _restore_evolved_weights() fails, proto_weights.pt and proto_lenia_state.pt are renamed to
 #         <name>.unloadable-<stamp> (os.replace, no copy) and the failure is an ERROR naming them.
@@ -218,12 +242,9 @@ _WEIGHT_STATS_LOG_PATH = os.path.expanduser("~/.elmer/weight_stats.jsonl")
 _ADAPTER_STUCK_THRESHOLD = 200     # consecutive saturated steps before kick
 _ADAPTER_SAT_THRESHOLD = 0.75      # fraction of decoder signals pegged at 0/1 = stuck
 
-# River bucket width: at most this many of the newest not-yet-seen Commons deposits per process() cycle.
-# The CC deposits about one per minute (one per 60 s drain cycle); each text deposit is embedded here, and
-# ng_embed measured 5.7 s per ~1.6 kB CC text on this laptop (warm, nice 10, live daemon running), so the cap
-# bounds the extra work outside the body lock to ~25 s after a restart or a burst. Older entries of a burst
-# beyond the cap are skipped (the watermark moves to the newest): the bucket samples the stream.
-_RIVER_BUCKET_LIMIT = 4
+# The mind's conduit is emptied by this reader once it has read all of it and the file is at least this long
+# (the same size at which the vendored bridge compacts a tract it has drained: its _COMPACT_THRESHOLD_BYTES).
+_CONDUIT_EMPTY_BYTES = 1024 * 1024
 
 
 def _lazy_imports():
@@ -309,9 +330,10 @@ class ProtoUniBrainSocket(ElmerSocket):
         self._adapter_stuck_steps = 0
         self._adapter_kick_count = 0
         self._adapter_sat_frac = 0.0
-        self._river_since = 0.0          # Commons recency watermark (newest deposit already read)
-        self._river_reads = 0            # cycles that delivered River entries
-        self._river_entries = 0          # entries delivered in total
+        self._river_reads = 0            # cycles that delivered an entry of the mind's conduit to the encoder
+        self._river_entries = 0          # entries read off the conduit in total
+        self._river_passed = 0           # of those, entries the encoder did not get (it takes one a forward)
+        self._river_emptied = 0          # times the fully read conduit was emptied
         self._deposit_warned = False
 
     def set_body_lock(self, lock) -> None:
@@ -517,7 +539,7 @@ class ProtoUniBrainSocket(ElmerSocket):
         try:
             autonomic = context.get('autonomic_state', 'PARASYMPATHETIC')
 
-            # Read latest topology delta from the River (BTF tract)
+            # Read what the mind did since the last cycle (its own conduit, a BTF tract)
             latest_delta = self._read_river_delta()
 
             # Serialize body access with Tonic — same physical memory.
@@ -1035,84 +1057,145 @@ class ProtoUniBrainSocket(ElmerSocket):
         except Exception as exc:
             logger.debug("ProtoUniBrain: weight stats log failed: %s", exc)
 
+    def _conduit_paths(self):
+        """(tract, cursor) of the mind's conduit to this body: <tracts root>/neurograph/proto_unibrain.{tract,cursor}."""
+        base = os.path.join(tracts_root(), "neurograph", "proto_unibrain")
+        return base + ".tract", base + ".cursor"
+
     def _read_river_delta(self):
-        """Read the River's new deposits from the Commons (the recency bucket).
+        """Read what the mind did since the last cycle, from its own conduit (a BTF tract).
 
-        The River pools in the Commons: NeuroGraph deposits its fired-node topology, raw conversation
-        experience and outcomes there (medium-propagation, no addressed tracts), and so do the peers. This
-        bucket takes the deposits newer than the last read, oldest first, at most _RIVER_BUCKET_LIMIT, and
-        turns each into one 768-d embedding for the encoder's outcome path: the deposit's raw text embedded
-        here (LAW 7: interpretation at the bucket) when it carries text, else the deposit's own embedding.
+        The mind writes one raw ENTRY_TOPOLOGY per step it takes (NeuroGraph ng_topology_delta.py). This reads
+        the entries written since the cursor and returns the NEWEST one as the wheel's own entry object, which
+        the encoder takes on its Rust path. The encoder takes one entry a forward, so when a cycle reads several
+        the older ones are counted in _river_passed.
 
-        Returns {'topology': None, 'outcomes': List[np.ndarray]} or None when nothing new arrived (the
+        Returns {'topology': PyTopologyEntry, 'outcomes': None}, or None when nothing new arrived (the
         encoder's idle path).
 
         # ---- Changelog ----
-        # [2026-10-11] Claude Code (Opus 5.5, lane river-feed-fix) — read the Commons, not a dead tract
-        #   What: replaced the tracts/neurograph/proto_unibrain.tract + .cursor reader with a Commons
-        #         bucket_recent(since=watermark, with_embedding=True) read. Same name, same return shape.
-        #   Why:  no writer of tracts/neurograph/<peer>.tract exists since Commons Track 2 (NeuroGraph
-        #         neurograph_rpc._deposit_*_to_river -> commons.deposit); see the module changelog.
-        #   How:  the process's Commons via commons.get_commons() (the host decides which medium that is);
-        #         watermark = the newest recency timestamp read; failures log once per cycle at ERROR, as before.
-        # [2026-05-25] CC — Fix #251 / #249 (topology entries, BTF magic, cursor) — superseded by the above.
+        # [2026-12-29] DudeMan CC (brief conduit1229 PART B) -- the tract + cursor reader is restored (was: the
+        #   Commons bucket of 2026-10-11). #249's cursor, magic b"TB" and ERROR on failure, #251's topology
+        #   entries; the entry is handed over as it is, not re-keyed into a dict.
+        # [2026-10-11] Claude Code (Opus 5.5, lane river-feed-fix) -- read the Commons, not a dead tract (REMOVED above).
+        # [2026-05-25] CC -- Fix #251 / #249 (topology entries, BTF magic, cursor).
         # -------------------
         """
         try:
-            from commons import get_commons
-            medium = get_commons()
-            rows = medium.bucket_recent(limit=_RIVER_BUCKET_LIMIT, since=self._river_since,
-                                        with_embedding=True)
-            if not rows:
+            import fcntl
+            import ng_tract
+            tract_path, cursor_path = self._conduit_paths()
+            if not os.path.exists(tract_path):
                 return None
-            embeddings = []
-            newest = self._river_since
-            for row in reversed(rows):           # bucket_recent is newest first; the encoder wants oldest first
-                ts, vec = self._river_row_vector(row)
-                newest = max(newest, ts if ts is not None else newest)
-                if vec is not None:
-                    embeddings.append(vec)
-            self._river_since = newest
-            if not embeddings:
+            offset = self._read_conduit_cursor(cursor_path)
+            with open(tract_path, "rb") as f:
+                fcntl.flock(f.fileno(), fcntl.LOCK_SH)     # never read into a frame the mind is still writing
+                try:
+                    st = os.fstat(f.fileno())
+                    file_size = st.st_size
+                    if offset > file_size:
+                        logger.warning("Mind conduit: the cursor (%d) is past the end of %s (%d): the file was "
+                                       "emptied or replaced; reading from 0", offset, tract_path, file_size)
+                        offset = 0
+                    if offset >= file_size:
+                        return None                         # nothing new
+                    f.seek(offset)
+                    data = f.read(file_size - offset)
+                finally:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            if not data:
+                return None
+
+            # Mid-file: scan forward to the first BTF entry (magic: TB = 0x54, 0x42)
+            if offset > 0:
+                magic_pos = data.find(b"TB")
+                if magic_pos > 0:
+                    data = data[magic_pos:]
+
+            newest = None
+            topo_count = 0
+            other = 0
+            for entry in ng_tract.TractReader(data):
+                if getattr(entry, "entry_type", None) == ng_tract.ENTRY_TOPOLOGY:
+                    newest = entry
+                    topo_count += 1
+                else:
+                    other += 1
+            if other:
+                logger.warning("Mind conduit: %d entries that are not topology entries were read past in %s",
+                               other, tract_path)
+
+            # Advance the cursor to the end of what was read (at most once, as before: before the encoder runs)
+            if not self._write_conduit_cursor(cursor_path, file_size, topo_count):
+                return None                                  # the same entries are read again next cycle
+            if file_size >= _CONDUIT_EMPTY_BYTES:
+                self._empty_read_conduit(tract_path, cursor_path, file_size, st.st_ino)
+
+            if newest is None:
                 return None
             self._river_reads += 1
-            self._river_entries += len(embeddings)
-            return {"topology": None, "outcomes": embeddings}
+            self._river_entries += topo_count
+            self._river_passed += topo_count - 1
+            return {"topology": newest, "outcomes": None}
 
         except Exception as exc:
             logger.error("River read failed: %s", exc)
             return None
 
+    @staticmethod
+    def _read_conduit_cursor(cursor_path: str) -> int:
+        import json as _json
+        if not os.path.exists(cursor_path):
+            return 0
+        try:
+            with open(cursor_path) as cf:
+                return max(0, int(_json.load(cf).get("offset", 0)))
+        except Exception as exc:
+            logger.warning("Mind conduit: the cursor %s could not be read (%s); reading from 0", cursor_path, exc)
+            return 0
 
     @staticmethod
-    def _river_row_vector(row):
-        """One Commons recency-bucket row -> (deposit timestamp upper edge or None, 768-d float32 vector or None).
-
-        The deposit's raw text (metadata text / user_text / assistant_text) embedded with ng_embed when it
-        carries text (LAW 7: interpretation at the bucket), else the deposit's own embedding. Shared with the
-        F0 tool (scripts/proto_flow_f0_restore.py --commons) so the probe sees the River exactly as process() does.
-        """
-        _tid, _w, reasoning, meta, emb = row[:5]
+    def _write_conduit_cursor(cursor_path: str, offset: int, entries: int) -> bool:
+        """Write the cursor through a temp file + os.replace. False (said at ERROR) = not written."""
+        import json as _json
+        tmp = cursor_path + ".tmp"
         try:
-            # Commons.bucket_recent reports the recency as "recency@<ts:.3f>" (rounded to the ms), so the real
-            # last_updated can lie up to 0.5 ms above the printed value: return the upper edge, or a since=<ts>
-            # watermark would hand the same deposit back on the next cycle.
-            ts = float(str(reasoning).rsplit("@", 1)[1]) + 0.0005
-        except Exception:
-            ts = None
-        text = ""
-        if isinstance(meta, dict):
-            text = "\n\n".join(str(meta[k]) for k in ("text", "user_text", "assistant_text") if meta.get(k))
-        vec = None
-        if text:
-            from ng_embed import embed
-            vec = embed(text)
-        elif emb is not None:
-            vec = emb
-        if vec is None:
-            return ts, None
-        vec = np.asarray(vec, dtype=np.float32).reshape(-1)
-        return ts, (vec if vec.size else None)
+            with open(tmp, "w") as cf:
+                _json.dump({"offset": int(offset), "ts": time.time(), "entries": int(entries)}, cf)
+            os.replace(tmp, cursor_path)
+            return True
+        except Exception as exc:
+            logger.error("Mind conduit: the cursor %s could not be written (%s); nothing is taken this cycle",
+                         cursor_path, exc)
+            return False
+
+    def _empty_read_conduit(self, tract_path: str, cursor_path: str, read_to: int, ino: int) -> bool:
+        """Empty the conduit when all of it has been read. True = emptied.
+
+        Under flock(LOCK_EX) on the inode every tract writer locks: if the path is still that inode and nothing
+        was appended since the read, the file is cut to 0 and the cursor set to 0. Otherwise nothing is done and
+        the next cycle reads on. A crash between the cut and the cursor write leaves a cursor past the end of the
+        file, which the reader restarts from 0.
+        """
+        import fcntl
+        try:
+            with open(tract_path, "r+b") as f:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+                try:
+                    st = os.fstat(f.fileno())
+                    if st.st_ino != ino or os.stat(tract_path).st_ino != ino or st.st_size != read_to:
+                        return False
+                    os.ftruncate(f.fileno(), 0)
+                    os.fsync(f.fileno())
+                    self._write_conduit_cursor(cursor_path, 0, 0)
+                finally:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            self._river_emptied += 1
+            logger.info("Mind conduit: read to its end (%d bytes) and emptied", read_to)
+            return True
+        except Exception as exc:
+            logger.warning("Mind conduit: %s could not be emptied (%s)", tract_path, exc)
+            return False
 
     def health(self) -> SocketHealth:
         h = self._make_health("healthy" if self._loaded else "offline")

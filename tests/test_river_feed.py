@@ -3,6 +3,11 @@ Tests for protoUniBrain's River feed (the Commons bucket), its ET_TRACTS_DIR-sco
 ELMER_WORKSPACE_DIR-scoped instance files (#1075 / #1079).
 
 # ---- Changelog ----
+# [2026-12-29 13:28] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 PART B) -- the River feed is the mind's conduit
+#   What: the Commons-bucket tests are replaced by tests of the restored tract + cursor reader: real entries written
+#         with the wheel's own deposit_topology under a made-up ET_TRACTS_DIR, read by _read_river_delta().
+#   Why:  the body reads its own mind's conduit, not the Commons (proto_brain_socket.py changelog 2026-12-29).
+#   How:  the real ng_tract wheel (no fake) for the conduit tests; a Commons or ng_embed that is touched fails the test.
 # [2026-10-11] Claude Code (Opus 5.5, lane river-feed-fix) — created
 #   What: _read_river_delta() buckets the Commons (watermark, oldest-first order, raw text embedded at the bucket,
 #         embedding fallback, bounded, no re-delivery from the ms-rounded recency); deposits use the canonical deposit_experience(raw, source, tract_paths)
@@ -12,6 +17,7 @@ ELMER_WORKSPACE_DIR-scoped instance files (#1075 / #1079).
 # -------------------
 """
 
+import json
 import os
 import sys
 import types
@@ -20,123 +26,171 @@ import numpy as np
 import pytest
 
 from core import instance_paths
-from core.proto_brain_socket import ProtoUniBrainSocket, _RIVER_BUCKET_LIMIT
+import core.proto_brain_socket as pbs
+from core.proto_brain_socket import ProtoUniBrainSocket
 
 
-class _FakeCommons:
-    """bucket_recent over a list of (target_id, ts, metadata, embedding), newest first, like commons.Commons."""
+class _Forbidden(types.ModuleType):
+    """A module the body's intake must not touch any more: any attribute access fails the test."""
 
-    def __init__(self):
-        self.rows = []
-        self.calls = []
-
-    def add(self, tid, ts, meta, emb):
-        self.rows.append((tid, ts, meta, emb))
-
-    def bucket_recent(self, limit=50, since=0.0, with_metadata=False, with_embedding=False):
-        self.calls.append({"limit": limit, "since": since, "with_embedding": with_embedding})
-        out = []
-        for tid, ts, meta, emb in sorted(self.rows, key=lambda r: r[1], reverse=True):
-            if ts <= since:
-                break
-            out.append((tid, 0.5, f"recency@{ts:.3f}", meta, emb))   # rounded to the ms, as commons.Commons
-            if len(out) >= limit:
-                break
-        return out
+    def __getattr__(self, name):
+        raise AssertionError("the body's intake touched %s.%s" % (self.__name__, name))
 
 
 @pytest.fixture
-def river(monkeypatch):
-    medium = _FakeCommons()
-    commons_mod = types.ModuleType("commons")
-    commons_mod.get_commons = lambda config=None: medium
-    monkeypatch.setitem(sys.modules, "commons", commons_mod)
-    embedded = []
-    embed_mod = types.ModuleType("ng_embed")
+def conduit(monkeypatch, tmp_path):
+    """A made-up tracts root; the Commons and ng_embed are forbidden; returns (write, tract path, cursor path)."""
+    import msgpack
+    import ng_tract
+    assert hasattr(ng_tract, "TractReader"), "the real wheel, not a fake"
+    monkeypatch.setenv("ET_TRACTS_DIR", str(tmp_path / "tracts"))
+    monkeypatch.setitem(sys.modules, "commons", _Forbidden("commons"))
+    monkeypatch.setitem(sys.modules, "ng_embed", _Forbidden("ng_embed"))
+    tract = str(tmp_path / "tracts" / "neurograph" / "proto_unibrain.tract")
+    cursor = str(tmp_path / "tracts" / "neurograph" / "proto_unibrain.cursor")
+    os.makedirs(os.path.dirname(tract))
 
-    def embed(text):
-        embedded.append(text)
-        v = np.zeros(768, dtype=np.float32)
-        v[len(text) % 768] = 1.0
-        return v
+    def write(timestep, fired=(), hes=(), pruned=0, sprouted=0, confirmed=0, surprised=0):
+        raw = msgpack.packb({
+            "timestep": timestep, "fired_node_ids": list(fired), "fired_hyperedge_ids": list(hes),
+            "synapses_pruned": pruned, "synapses_sprouted": sprouted,
+            "predictions_confirmed": confirmed, "predictions_surprised": surprised}, use_bin_type=True)
+        ng_tract.deposit_topology(raw, "neurograph", [tract])
 
-    embed_mod.embed = embed
-    monkeypatch.setitem(sys.modules, "ng_embed", embed_mod)
-    return medium, embedded
+    return write, tract, cursor
 
 
-def test_empty_river_is_idle(river):
+def _step(entry):
+    import msgpack
+    return msgpack.unpackb(bytes(entry.raw()), raw=False)
+
+
+def test_no_conduit_and_empty_conduit_are_idle(conduit):
+    _write, tract, cursor = conduit
     sock = ProtoUniBrainSocket()
-    assert sock._read_river_delta() is None
-    assert sock._river_since == 0.0
+    assert sock._read_river_delta() is None                  # no file
+    open(tract, "wb").close()
+    assert sock._read_river_delta() is None                  # empty file
+    assert not os.path.exists(cursor)
+    assert (sock._river_reads, sock._river_entries, sock._river_passed) == (0, 0, 0)
 
 
-def test_new_deposits_reach_encoder_oldest_first_and_watermark_advances(river):
-    medium, embedded = river
-    medium.add("cc:experience:a", 100.0, {"text": "first"}, None)
-    medium.add("cc:experience:b", 200.0, {"text": "second turn"}, None)
-    sock = ProtoUniBrainSocket()
-    d = sock._read_river_delta()
-    assert d["topology"] is None
-    assert len(d["outcomes"]) == 2
-    assert embedded == ["first", "second turn"]          # oldest first, raw text embedded at the bucket
-    assert all(v.shape == (768,) and v.dtype == np.float32 for v in d["outcomes"])
-    assert sock._river_since == pytest.approx(200.0005)
-    assert medium.calls[-1]["with_embedding"] is True
-    # nothing new -> idle; the watermark is passed to the bucket
-    assert sock._read_river_delta() is None
-    assert medium.calls[-1]["since"] == pytest.approx(200.0005)
-    medium.add("cc:experience:c", 300.0, {"text": "third"}, None)
-    d = sock._read_river_delta()
-    assert len(d["outcomes"]) == 1 and embedded[-1] == "third"
-    assert (sock._river_reads, sock._river_entries) == (2, 3)
-
-
-def test_textless_deposit_uses_its_embedding_and_experience_halves_are_joined(river):
-    medium, embedded = river
-    emb = np.arange(768, dtype=np.float64)
-    medium.add("topology:n1", 10.0, {"kind": "topology_delta", "node_id": "n1"}, emb)
-    medium.add("experience:x", 20.0, {"kind": "experience", "user_text": "hi", "assistant_text": "hello"}, None)
-    medium.add("metrics:y", 30.0, {}, None)                # no text, no embedding -> skipped
+def test_the_newest_step_reaches_the_encoder_as_the_wheels_own_entry(conduit):
+    write, tract, cursor = conduit
+    write(11, fired=["a", "b"], confirmed=2)
+    write(12, fired=["c"], hes=["h1"], pruned=3, sprouted=1, surprised=4)
     sock = ProtoUniBrainSocket()
     d = sock._read_river_delta()
-    assert len(d["outcomes"]) == 2
-    np.testing.assert_array_equal(d["outcomes"][0], emb.astype(np.float32))
-    assert embedded == ["hi\n\nhello"]
-    assert sock._river_since == pytest.approx(30.0005)
+    assert d["outcomes"] is None
+    e = d["topology"]
+    assert type(e).__name__ == "PyTopologyEntry", "the type the encoder takes on its Rust path (not a dict)"
+    assert _step(e) == {"timestep": 12, "fired_node_ids": ["c"], "fired_hyperedge_ids": ["h1"],
+                        "synapses_pruned": 3, "synapses_sprouted": 1,
+                        "predictions_confirmed": 0, "predictions_surprised": 4}
+    import ng_tract
+    he, glob = ng_tract.extract_topology_features(e, 8)      # what the encoder does with it
+    assert glob.shape[0] == 8
+    assert (sock._river_reads, sock._river_entries, sock._river_passed) == (1, 2, 1)
+    assert json.load(open(cursor))["offset"] == os.path.getsize(tract)
 
 
-def test_ms_rounded_recency_does_not_redeliver(river):
-    """bucket_recent prints the recency rounded to 3 decimals; the watermark must not re-read the same deposit."""
-    medium, embedded = river
-    medium.add("cc:experience:a", 1791754897.38149, {"text": "once"}, None)   # prints as ...897.381 (< real ts)
+def test_the_cursor_gives_only_what_is_new_and_survives_a_new_socket(conduit):
+    write, tract, cursor = conduit
+    write(1, fired=["a"])
     sock = ProtoUniBrainSocket()
-    assert len(sock._read_river_delta()["outcomes"]) == 1
-    assert sock._read_river_delta() is None
-    assert embedded == ["once"]
-    medium.add("cc:experience:b", 1791754897.3830, {"text": "next"}, None)
-    assert len(sock._read_river_delta()["outcomes"]) == 1 and embedded[-1] == "next"
+    assert _step(sock._read_river_delta()["topology"])["timestep"] == 1
+    assert sock._read_river_delta() is None                  # nothing new: the encoder's idle path
+    write(2)
+    write(3, fired=["z"])
+    again = ProtoUniBrainSocket()                            # a restart: the cursor is on disk
+    assert _step(again._read_river_delta()["topology"])["timestep"] == 3
+    assert (again._river_entries, again._river_passed) == (2, 1)
+    assert again._read_river_delta() is None
 
 
-def test_bucket_is_bounded(river):
-    medium, _ = river
-    for i in range(_RIVER_BUCKET_LIMIT + 10):
-        medium.add(f"cc:experience:{i}", float(i + 1), {"text": f"t{i}"}, None)
+def test_a_cursor_past_the_end_restarts_at_zero_and_says_so(conduit, caplog):
+    write, tract, cursor = conduit
+    write(5)
+    json.dump({"offset": 10 ** 9, "ts": 0, "entries": 0}, open(cursor, "w"))
     sock = ProtoUniBrainSocket()
-    d = sock._read_river_delta()
-    assert len(d["outcomes"]) == _RIVER_BUCKET_LIMIT
-    assert medium.calls[-1]["limit"] == _RIVER_BUCKET_LIMIT
+    with caplog.at_level("WARNING", logger="elmer.proto_brain"):
+        assert _step(sock._read_river_delta()["topology"])["timestep"] == 5
+    assert any("past the end" in r.getMessage() for r in caplog.records)
 
 
-def test_river_read_failure_is_soft(monkeypatch):
-    commons_mod = types.ModuleType("commons")
+def test_a_cursor_inside_an_entry_finds_the_next_entry(conduit):
+    write, tract, cursor = conduit
+    write(1, fired=["a" * 40])
+    first = os.path.getsize(tract)
+    write(2)
+    json.dump({"offset": first - 5, "ts": 0, "entries": 1}, open(cursor, "w"))   # 5 bytes before entry 2
+    sock = ProtoUniBrainSocket()
+    assert _step(sock._read_river_delta()["topology"])["timestep"] == 2
 
-    def boom(config=None):
-        raise RuntimeError("no medium")
 
-    commons_mod.get_commons = boom
-    monkeypatch.setitem(sys.modules, "commons", commons_mod)
-    assert ProtoUniBrainSocket()._read_river_delta() is None
+def test_a_fully_read_long_conduit_is_emptied_and_the_writer_goes_on(conduit, monkeypatch):
+    write, tract, cursor = conduit
+    monkeypatch.setattr(pbs, "_CONDUIT_EMPTY_BYTES", 200)
+    for t in range(1, 9):
+        write(t, fired=["n%d" % t] * 5)
+    assert os.path.getsize(tract) > 200
+    sock = ProtoUniBrainSocket()
+    assert _step(sock._read_river_delta()["topology"])["timestep"] == 8
+    assert os.path.getsize(tract) == 0 and json.load(open(cursor))["offset"] == 0
+    assert sock._river_emptied == 1
+    write(9)                                                 # the mind's writer appends at the new end
+    assert _step(sock._read_river_delta()["topology"])["timestep"] == 9
+    assert sock._river_entries == 9 and sock._river_passed == 7
+
+
+def test_a_short_conduit_is_not_emptied(conduit):
+    write, tract, cursor = conduit
+    write(1)
+    sock = ProtoUniBrainSocket()
+    assert sock._read_river_delta() is not None
+    assert os.path.getsize(tract) > 0 and sock._river_emptied == 0
+
+
+def test_emptying_is_refused_when_something_was_appended_since_the_read(conduit):
+    write, tract, cursor = conduit
+    write(1)
+    size = os.path.getsize(tract)
+    ino = os.stat(tract).st_ino
+    write(2)                                                 # lands between the read and the lock
+    sock = ProtoUniBrainSocket()
+    assert sock._empty_read_conduit(tract, cursor, size, ino) is False
+    assert os.path.getsize(tract) > size, "nothing unread is ever cut"
+    assert sock._empty_read_conduit(tract, cursor, os.path.getsize(tract), ino + 1) is False   # another file
+
+
+def test_a_cursor_that_cannot_be_written_takes_nothing_and_says_so(conduit, caplog):
+    write, tract, cursor = conduit
+    write(1)
+    os.makedirs(cursor)                                      # a folder where the cursor file must go
+    sock = ProtoUniBrainSocket()
+    with caplog.at_level("ERROR", logger="elmer.proto_brain"):
+        assert sock._read_river_delta() is None
+    assert any("could not be written" in r.getMessage() for r in caplog.records)
+    assert sock._river_entries == 0, "not counted as taken: it is read again once the cursor can be written"
+
+
+def test_river_read_failure_is_soft_and_loud(conduit, monkeypatch, caplog):
+    write, tract, cursor = conduit
+    write(1)
+    bad = types.ModuleType("ng_tract")                       # a wheel without the reader
+    monkeypatch.setitem(sys.modules, "ng_tract", bad)
+    with caplog.at_level("ERROR", logger="elmer.proto_brain"):
+        assert ProtoUniBrainSocket()._read_river_delta() is None
+    assert any("River read failed" in r.getMessage() for r in caplog.records)
+
+
+def test_the_intake_has_no_commons_bucket_and_no_embedder():
+    src = open(pbs.__file__).read()
+    code = "\n".join(ln for ln in src.splitlines() if not ln.lstrip().startswith("#"))
+    body = code[code.index("    def _read_river_delta(self):"):code.index("    def health(self)")]
+    for word in ("bucket_recent", "get_commons", "ng_embed", "embed("):
+        assert word not in body, word
+    assert not hasattr(ProtoUniBrainSocket, "_river_row_vector") and not hasattr(pbs, "_RIVER_BUCKET_LIMIT")
 
 
 def test_tracts_root_follows_et_tracts_dir(monkeypatch, tmp_path):

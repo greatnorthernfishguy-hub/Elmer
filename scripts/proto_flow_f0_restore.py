@@ -22,6 +22,13 @@ body and the borrowed LM at once):
   python proto_flow_f0_restore.py --stage init --out i.json
 
 # ---- Changelog ----
+# [2026-12-29 13:28] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 PART B) -- --commons keeps its own row reader
+#   What: _commons_row_vector() (the body of the socket's former _river_row_vector, unchanged) lives here now.
+#   Why:  the proto no longer reads the Commons: its intake is the mind's own conduit
+#         (proto_brain_socket._read_river_delta, tracts/neurograph/proto_unibrain.tract, topology entries). The
+#         socket's Commons bucket and its re-embedding were removed, and this tool was their only other user.
+#   NOTE: --commons and --traffic (ENTRY_OUTCOME entries) therefore no longer build the probe from what process()
+#         feeds the encoder. That is NOT repaired here (reported as a finding of the 12-29 conduit restore).
 # [2026-10-11] Claude Code (Opus 5.5, lane river-feed-fix) — --commons: the probe from the River the proto now reads
 #   What: --commons <copy of a Commons checkpoint> [--commons-entries N]: the probe's real windows come from the newest
 #         N deposits of that medium, turned into encoder outcomes by the socket's own _river_row_vector (raw text
@@ -69,15 +76,41 @@ def read_outcomes(tract_path):
     return out
 
 
+def _commons_row_vector(row):
+    """One Commons recency-bucket row -> (deposit timestamp upper edge or None, 768-d float32 vector or None).
+
+    The deposit's raw text (metadata text / user_text / assistant_text) embedded with ng_embed when it carries
+    text, else the deposit's own embedding. (Until 2026-12-29 this was ProtoUniBrainSocket._river_row_vector.)
+    """
+    import numpy as np
+    _tid, _w, reasoning, meta, emb = row[:5]
+    try:
+        ts = float(str(reasoning).rsplit("@", 1)[1]) + 0.0005
+    except Exception:
+        ts = None
+    text = ""
+    if isinstance(meta, dict):
+        text = "\n\n".join(str(meta[k]) for k in ("text", "user_text", "assistant_text") if meta.get(k))
+    vec = None
+    if text:
+        from ng_embed import embed
+        vec = embed(text)
+    elif emb is not None:
+        vec = emb
+    if vec is None:
+        return ts, None
+    vec = np.asarray(vec, dtype=np.float32).reshape(-1)
+    return ts, (vec if vec.size else None)
+
+
 def read_commons_outcomes(path, n):
     """The newest n deposits of a Commons checkpoint copy, oldest first, as the proto's River bucket sees them."""
     from commons import Commons
-    from core.proto_brain_socket import ProtoUniBrainSocket
     medium = Commons()
     medium.restore(path)
     out = []
     for row in reversed(medium.bucket_recent(limit=n, with_embedding=True)):
-        _ts, vec = ProtoUniBrainSocket._river_row_vector(row)
+        _ts, vec = _commons_row_vector(row)
         if vec is not None:
             out.append(vec)
     return out

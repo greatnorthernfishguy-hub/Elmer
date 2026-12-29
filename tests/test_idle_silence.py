@@ -2,6 +2,10 @@
 Tests for E1 (2026-10-12): protoUniBrain's idle cycles are silence for Flow-Lenia F1.
 
 # ---- Changelog ----
+# [2026-12-29 13:28] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 PART B) -- the River here is the mind's conduit
+#   What: the fixture writes a real step entry on tracts/neurograph/proto_unibrain.tract (was: a fake Commons row).
+#   Why:  the proto reads its own mind's conduit, not the Commons. A cycle with a new entry is traffic, one without
+#         is silence, as before.
 # [2026-10-12] Claude Code (Opus 5.5, lane f1-idle-silence; Josh 2026-10-12 "E1 for now") — created
 #   What: process() opens the engine's capture_context(traffic=...) with traffic=False when the River delivered
 #         nothing this cycle (the encoder's idle filler) and traffic=True when it delivered entries; an engine
@@ -14,6 +18,7 @@ Tests for E1 (2026-10-12): protoUniBrain's idle cycles are silence for Flow-Leni
 """
 
 import contextlib
+import os
 import sys
 import types
 
@@ -24,20 +29,26 @@ torch = pytest.importorskip("torch")
 
 import core.proto_brain_socket as pbs  # noqa: E402
 from core.base_socket import GraphSnapshot  # noqa: E402
-from tests.test_river_feed import _FakeCommons  # noqa: E402
 
 
 @pytest.fixture
-def medium(monkeypatch):
-    m = _FakeCommons()
-    commons_mod = types.ModuleType("commons")
-    commons_mod.get_commons = lambda config=None: m
-    monkeypatch.setitem(sys.modules, "commons", commons_mod)
-    embed_mod = types.ModuleType("ng_embed")
-    embed_mod.embed = lambda text: np.ones(768, dtype=np.float32)
-    monkeypatch.setitem(sys.modules, "ng_embed", embed_mod)
+def medium(monkeypatch, tmp_path):
+    """[2026-12-29] the River the proto reads is the mind's own conduit: returns add(timestep), which writes one
+    step entry with the real wheel under a made-up ET_TRACTS_DIR."""
+    import msgpack
+    import ng_tract
+    monkeypatch.setenv("ET_TRACTS_DIR", str(tmp_path / "tracts"))
+    tract = str(tmp_path / "tracts" / "neurograph" / "proto_unibrain.tract")
+    os.makedirs(os.path.dirname(tract))
     monkeypatch.setattr(pbs, "_torch", torch)
-    return m
+
+    def add(timestep):
+        raw = msgpack.packb({"timestep": timestep, "fired_node_ids": ["n"], "fired_hyperedge_ids": [],
+                             "synapses_pruned": 0, "synapses_sprouted": 0, "predictions_confirmed": 0,
+                             "predictions_surprised": 0}, use_bin_type=True)
+        ng_tract.deposit_topology(raw, "neurograph", [tract])
+
+    return types.SimpleNamespace(add=add)
 
 
 class _Brain:
@@ -45,7 +56,7 @@ class _Brain:
         self.seen = []
 
         def encoder(topology_delta=None, outcome_embeddings=None, autonomic_state=None):
-            self.seen.append(0 if outcome_embeddings is None else len(outcome_embeddings))
+            self.seen.append(0 if topology_delta is None else 1)
             return torch.zeros(1, 3, 8)
 
         def body(**kw):
@@ -99,8 +110,8 @@ def test_idle_cycle_is_captured_as_silence_and_river_cycle_as_traffic(medium):
     s = _socket(eng)
     snap = GraphSnapshot.empty()
     s.process(snap, {})                                   # empty River: the encoder's idle filler
-    medium.add("cc:experience:a", 100.0, {"text": "a real turn"}, None)
-    s.process(snap, {})                                   # one River entry
+    medium.add(7)
+    s.process(snap, {})                                   # one step of the mind on the conduit
     s.process(snap, {})                                   # nothing new again
     assert s._brain.seen == [0, 1, 0]
     assert eng.captures == [False, True, False]
