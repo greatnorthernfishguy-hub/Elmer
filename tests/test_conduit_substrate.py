@@ -3,6 +3,7 @@ Tests: the mind's fired-node vectors, read off its conduit, reach Elmer's ONE ex
 Elmer's existing River intake, behind the Cricket rim (brief conduit1229, Executive addenda 3, 6 and 7).
 
 # ---- Changelog ----
+# [2026-12-29 22:48] DudeMan CC (laptop; brief conduit1229 addendum 18 A) -- Elmer's own save: on the pulse, only when new, a failure said
 # [2026-12-29 22:40] DudeMan CC (laptop; brief conduit1229 addendum 17 point 1) -- the retry file: every entry failing, one poisoned, one that recovers,
 #   an exit at each step of the move
 # [2026-12-29 22:26] DudeMan CC (laptop; brief conduit1229 addendum 16 points 1, 2, 3) -- the quarantine; one reader, by program; the last save in the status
@@ -475,12 +476,78 @@ def test_an_entry_that_cannot_be_unpacked_or_deposited_is_quarantined_not_droppe
     assert len(calls) == 2 and st["entries_quarantined"] == 2 and st["entries_acknowledged"] == 1 and st["vectors_unusable"] == 1
 
 
-def test_the_status_says_when_the_substrate_was_last_saved(rig):
-    _write, _sock, eco, hook, _calls = rig
+def _on_disk(tmp_path):
+    """How many outcomes and nodes the state file on disk holds, read by a fresh NG-Lite."""
+    from ng_lite import NGLite
+    ng = NGLite(module_id="elmer", config={"constitutional_embeddings": _rim()})
+    assert ng.load(str(tmp_path / "elmer_ng_state.json"))
+    st = ng.get_stats()
+    return st["total_outcomes"], st["node_count"]
+
+
+def test_after_deposits_and_one_pulse_the_state_file_holds_them(rig, tmp_path):
+    write, _sock, eco, hook, _calls = rig
     assert hook._conduit_status()["substrate_last_saved_s_ago"] is None, "never"
-    eco.save()
+    hook._pulse_cycle()
+    assert not (tmp_path / "elmer_ng_state.msgpack").exists(), "nothing new, no save"
+    write(1, [_far(i) for i in range(6)])
+    hook._pulse_cycle()
+    assert _on_disk(tmp_path) == (6, 28)
     st = hook._conduit_status()
-    assert 0 <= st["substrate_last_saved_s_ago"] < 60 and "since its last save" in st["a_crash_loses"]
+    assert (st["substrate_saves"], st["substrate_save_failures"], st["deposits_since_the_last_save"]) == (1, 0, 0)
+    assert 0 <= st["substrate_last_saved_s_ago"] < 60 and st["substrate_save_ms_max"] > 0 and "since its last save" in st["a_crash_loses"]
+    eco.record_outcome(embedding=_far(90), target_id="a text turn", success=True)
+    assert hook._conduit_status()["deposits_since_the_last_save"] == 1
+    hook._pulse_cycle()
+    assert _on_disk(tmp_path)[0] == 7, "from any source, not the conduit's only"
+
+
+def test_nothing_new_no_save(rig, monkeypatch):
+    write, _sock, eco, hook, _calls = rig
+    saves, real = [], eco.save
+    monkeypatch.setattr(eco, "save", lambda: (saves.append(1), real()))
+    write(1, [_far(1)])
+    for _ in range(5):
+        hook._pulse_cycle()
+    write(2, [_rim_vec(0)])                                     # a rim hit teaches nothing
+    hook._pulse_cycle()
+    assert len(saves) == 1
+
+
+def test_a_save_that_fails_is_said_and_counted_and_the_next_pulse_tries_again(rig, monkeypatch, tmp_path, caplog):
+    write, _sock, eco, hook, _calls = rig
+    real = eco._ng.save
+    monkeypatch.setattr(eco._ng, "save", lambda _p: (_ for _ in ()).throw(OSError("disk full")))   # the vendored save() swallows it
+    write(1, [_far(1), _far(2)])
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        hook._pulse_cycle(), hook._pulse_cycle()
+    st = hook._conduit_status()
+    assert st["substrate_save_failures"] == 2 and st["substrate_saves"] == 0 and st["deposits_since_the_last_save"] == 2
+    assert "was NOT saved" in caplog.text and st["substrate_last_saved_s_ago"] is None
+    monkeypatch.setattr(eco._ng, "save", real)
+    hook._pulse_cycle()
+    assert _on_disk(tmp_path)[0] == 2 and hook._conduit_status()["deposits_since_the_last_save"] == 0
+
+
+def test_the_save_is_not_in_the_conduits_share_and_runs_after_a_cut_pass(rig, monkeypatch, tmp_path):
+    write, _sock, eco, hook, calls = rig
+    for t in range(1, 31):
+        write(t, [_far(t)])
+    spied = eco.record_outcome
+    monkeypatch.setattr(eco, "record_outcome", lambda **kw: (time.sleep(0.02), spied(**kw))[1])
+    hook._resting_interval = 0.2
+    hook._pulse_cycle()
+    assert hook._conduit_status()["passes_ended_by_their_time"] == 1 and _on_disk(tmp_path)[0] == len(calls) < 30
+
+
+def test_the_stop_saves_the_last_stretch_before_the_engine_is_torn_down(rig, tmp_path):
+    write, _sock, _eco, hook, calls = rig
+    write(1, [_far(1), _far(2), _far(3)])
+    hook._take_in_conduit()                                     # taken in, and the process is told to stop before the pulse's save
+    held = []
+    hook._engine.stop = lambda: held.append(_on_disk(tmp_path)[0])
+    hook.stop()
+    assert held == [3], "on disk before the engine's own, long, stop begins"
 
 
 def test_a_replaced_or_absent_body_loses_no_vector(rig):

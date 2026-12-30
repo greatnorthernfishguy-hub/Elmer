@@ -19,6 +19,14 @@ stats() / health():
     and autonomic state.
 
 # ---- Changelog ----
+# [2026-12-29 22:48] DudeMan CC (laptop; brief conduit1229 addendum 18 A; law review 36) -- Elmer saves its own substrate on its own pulse
+#   What: _save_own_substrate(), the pulse's last task and the first act of stop() after the pulse is joined: the existing
+#         NGEcosystem.save(), only when something was deposited since the last save. A failure is an ERROR with a count and is
+#         tried again. The status: age of the last save, deposits since it, saves, failures, the save's time.
+#   Why:  hosted in the laptop daemon nothing ever saved it (its file was from 2026-10-16): the only save was the engine's
+#         stop, which nobody called, and the adapter's every-10-messages save is off here (and would break LAW 8).
+#   How:  no new writer, file or format; no vendored file touched. How often: at most once a pulse until the save's cost at
+#         1,000 nodes is measured (every deposit waits on _ops_lock while it runs).
 # [2026-12-29 22:40] DudeMan CC (laptop; brief conduit1229 addendum 17 point 1) -- a failing entry goes to the retry file at once
 #   What: _take_in_frame() moves it (core/mind_conduit.py to_retry()) and goes on; _offer_the_retries(), after the conduit,
 #         offers what waited there when the pulse began; only the vectors still owed are deposited.
@@ -505,15 +513,18 @@ class ElmerHook(OpenClawAdapter):
         branch (engine.py _drain_loop empty_snapshot path, 60s interval) — no
         pulse injection needed. The classified label removed here was LAW 7 violation.
         """
+        self._note_what_was_loaded()
         # Drain tracts. Calls _on_river_events() for LAW 7-compliant absorption.
         self._drain_river()
         # Bucket NG substrate metrics from the Commons (#329).
         self._bucket_commons_substrate()
         # Deposit Elmer's substrate health to Commons for THC/Immunis (#329).
         self._deposit_health_to_commons()
-        # The mind's own conduit, LAST: a backlog can then never keep the pulse from its other tasks. The ONE call site;
+        # The mind's own conduit, after them: a backlog can then never keep the pulse from its other tasks. The ONE call site;
         # it lives on this pulse (LAW 8), not under a text turn.
         self._take_in_conduit()
+        # What Elmer learned goes to disk: a task of its own, outside the conduit's share of the time, whatever it was learned from.
+        self._save_own_substrate()
 
     def _bucket_commons_substrate(self) -> None:
         """Bucket NG substrate metrics from the Commons → _commons_substrate_novelty EWMA.
@@ -603,6 +614,8 @@ class ElmerHook(OpenClawAdapter):
         self._say = Say(logger)               # at once, then one line a minute per kind
         self._conduit = MindConduitReader()   # the one reader of the mind's conduit (this pulse's thread only)
         self._conduit_counts = dict(_CONDUIT_COUNTS)
+        self._saved_outcomes = None           # the substrate's own count of outcomes at its last save
+        self._save_counts = {"substrate_saves": 0, "substrate_save_failures": 0, "substrate_save_ms_last": 0.0, "substrate_save_ms_max": 0.0}
         self._absorb_cause = None             # what the substrate raised at the last event it did not take in
         self._refused_to = None               # how far a broken rim's refusal has already counted
 
@@ -794,15 +807,61 @@ class ElmerHook(OpenClawAdapter):
         except Exception as exc:
             return "it could not be inspected (%s: %s)" % (type(exc).__name__, exc)
 
-    def _substrate_save_status(self) -> Dict[str, Any]:
-        """When Elmer's substrate was last saved. A crash loses what it learned since, from ANY source, the conduit's
-        acknowledged vectors among it: the cursor cannot protect that. The save itself is not this pulse's (only the
-        engine's stop makes one here)."""
-        out: Dict[str, Any] = {"a_crash_loses": "what Elmer's substrate learned since its last save, from any source"}
+    def _substrate_file(self, eco: Any) -> str:
+        """The file NGEcosystem.save() writes (the vendored NG-Lite's own mapping of the state path)."""
+        return eco._ng.state_paths(str(eco._state_path))[0]
+
+    def _note_what_was_loaded(self) -> None:
+        """Once, before the first pulse deposits anything: the count the substrate came with is on disk already."""
+        eco = getattr(self._engine, "_ecosystem", None) if self._started else None
+        if self._saved_outcomes is None and getattr(eco, "_ng", None) is not None:
+            self._saved_outcomes = int(eco._ng.get_stats()["total_outcomes"])
+
+    def _save_own_substrate(self) -> None:
+        """Save Elmer's own substrate, when something was deposited in it since the last save (from any source).
+
+        The existing NGEcosystem.save(), nothing else. It returns nothing and only logs a failure, so whether it saved is
+        read off the file. A failed save leaves the count as it is: the next pulse tries again.
+        """
+        eco = getattr(self._engine, "_ecosystem", None) if self._started else None
+        if eco is None or getattr(eco, "_ng", None) is None:
+            return
+        c = self._save_counts
         try:
-            path = self._engine._ecosystem._state_path
-            times = [os.stat(p).st_mtime for p in {str(path), str(path.with_suffix(".msgpack"))} if os.path.exists(p)]
-            out["substrate_last_saved_s_ago"] = round(time.time() - max(times)) if times else None      # None = never
+            learned = int(eco._ng.get_stats()["total_outcomes"])
+            if learned == (self._saved_outcomes or 0):      # None: never looked (stopped before a first pulse): save what there is
+                return
+            path = self._substrate_file(eco)
+
+            def seen():
+                try:
+                    st = os.stat(path)
+                    return st.st_mtime_ns, st.st_ino, st.st_size
+                except FileNotFoundError:
+                    return None
+            before, t0 = seen(), time.monotonic()
+            eco.save()
+            ms = round((time.monotonic() - t0) * 1000.0, 1)
+            if seen() == before:
+                raise OSError("NGEcosystem.save() left %s as it was (its own log says why)" % path)
+            self._saved_outcomes = learned
+            c["substrate_saves"] += 1
+            c["substrate_save_ms_last"], c["substrate_save_ms_max"] = ms, max(c["substrate_save_ms_max"], ms)
+        except Exception as exc:
+            c["substrate_save_failures"] += 1
+            self._say(logging.ERROR, "save", "Elmer's substrate was NOT saved (%s: %s); the next pulse tries again; %d failures so far",
+                      type(exc).__name__, exc, c["substrate_save_failures"])
+
+    def _substrate_save_status(self) -> Dict[str, Any]:
+        """When Elmer's substrate was last saved and how much it took in since. A crash loses that much, from ANY source, the
+        conduit's acknowledged vectors among it: the cursor cannot protect it."""
+        out: Dict[str, Any] = dict(self._save_counts, a_crash_loses="what Elmer's substrate learned since its last save, from any source")
+        try:
+            eco = self._engine._ecosystem
+            path = self._substrate_file(eco)
+            out["substrate_last_saved_s_ago"] = round(time.time() - os.stat(path).st_mtime) if os.path.exists(path) else None   # None = never
+            learned = int(eco._ng.get_stats()["total_outcomes"])
+            out["deposits_since_the_last_save"] = learned - self._saved_outcomes if self._saved_outcomes is not None else None
         except Exception as exc:
             out["substrate_save_error"] = type(exc).__name__
         return out
@@ -975,6 +1034,9 @@ class ElmerHook(OpenClawAdapter):
                              "had not acknowledged is read again at the next start)", _STOP_WAIT_S)
         if not self._started:
             return
+        # What the last pulse learned, first: the engine's stop saves too, but as its last act, after the brains' weights
+        # (1.6 GB) are written, and a host may not wait that long.
+        self._save_own_substrate()
         self._engine.stop()
         # Save ecosystem state if available (OpenClawAdapter may not define save())
         if hasattr(super(), 'save'):
