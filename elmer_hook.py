@@ -262,8 +262,9 @@ _RIM_ENTRIES_REQUIRED = 22
 
 # How much of one pulse's interval the conduit may use (a share of the pulse's own time, not a count of entries). Half: the
 # pulse then does its other tasks first, uses at most half an interval here, and sleeps a whole one, so a backlog is
-# worked off for a third of the time. At the measured 3.3 ms a vector that is about 6,000 vectors a minute, against the
-# live mind's 1,000. An entry that was begun is finished, so a pass can run over by one entry.
+# worked off for a third of the time. Measured 2026-12-30: 3.1 ms a vector while the mind's distinct patterns fit in the
+# substrate's 1,000 nodes, 10 ms when they do not (each new one then drops the least used): 6.7 and 2.1 times the live
+# mind's rate of about 1,000 vectors a minute. An entry that was begun is finished, so a pass can run over by one entry.
 _CONDUIT_PULSE_SHARE = 0.5
 _NO_ANSWER = "there is no substrate"          # not the entry's failure: it is not counted against it (#1302's distinction)
 _ENTRY_TOPOLOGY = 2                         # the wheel's ENTRY_TOPOLOGY
