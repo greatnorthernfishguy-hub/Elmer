@@ -390,6 +390,17 @@ def test_with_no_substrate_nothing_is_taken_and_nothing_moves(rig, monkeypatch, 
     assert len(calls) == 1 and os.path.getsize(write.tract) == 0
 
 
+def test_an_empty_answer_of_the_ecosystem_is_no_deposit(rig, monkeypatch, caplog):
+    """{} is what record_outcome() answers when it holds no NG-Lite: the event was not taken in."""
+    _write, _sock, eco, hook, _calls = rig
+    monkeypatch.setattr(eco, "record_outcome", lambda **kw: {})
+    event = {"embedding": _far(1)}
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        assert hook._on_river_events([event]) == [event]
+    st = hook._conduit_status()
+    assert st["embeddings_deposited"] == 0 and st["events_not_taken_in"] == 1 and "the ecosystem holds no substrate" in caplog.text
+
+
 def test_a_body_that_cannot_take_the_entry_is_named_and_the_vectors_are_in(rig, caplog):
     write, sock, _eco, hook, calls = rig
     sock.offer_entry = lambda e: 1 / 0
