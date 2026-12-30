@@ -1,13 +1,18 @@
 """
 proto_flow_f0_restore.py — F0 of the Flow-Lenia design: restore protoUniBrain's body and initialise F1.
 
+LEGACY INPUT (since 2026-12-29): --traffic and --commons build the probe from OUTCOME entries or Commons deposits. The
+encoder no longer reads either: it is fed the newest topology entry of the mind's own conduit
+(tracts/neurograph/proto_unibrain.tract), eight numbers a step. A usage0 measured with this tool is therefore NOT measured
+on what the body hears now. The tool says so in its help and in its report ("input": "legacy").
+
 Run OFFLINE, isolated, on a COPY (never on the live ~/.elmer): HOME must point at a scratch home whose .elmer/
 holds a copy of proto_weights.pt + proto_lenia_state.pt. It drives the real ProtoUniBrainSocket:
 
   1. load() the copy (encoder + DecoderAdapter are the CC's own, never stepped since 09-24)
   2. _reset_body_to_pretrained() — the existing restore, unchanged (body = Qwen2.5-0.5B pretrained)
   3. build the persisted probe of the CC's own encoder-shaped traffic: the encoder's idle sequence plus windows
-     of the real River OUTCOME entries from a copied tract (--traffic), saved to <state>/probe_inputs.pt
+     of OUTCOME entries from a copied tract (--traffic; legacy input, see above), saved to <state>/probe_inputs.pt
   4. hunger-probe baselines on the restored body (UniAI lenia/flow_probe.py): vault / drive-domain LM loss,
      residual ratio, Tonic cos(out,in); token ids persisted to <state>/probe_tokens.pt
   5. engine F0 capture: usage0 + functional sketch over the probe, 48 graphs, mass = 2^32 per unit
@@ -22,6 +27,7 @@ body and the borrowed LM at once):
   python proto_flow_f0_restore.py --stage init --out i.json
 
 # ---- Changelog ----
+# [2026-12-29 22:12] DudeMan CC (laptop; brief conduit1229 addendum 15 point 8) -- says "legacy input" in the header, the help and the report
 # [2026-12-29 13:28] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 PART B) -- --commons keeps its own row reader
 #   What: _commons_row_vector() (the body of the socket's former _river_row_vector, unchanged) lives here now.
 #   Why:  the proto no longer reads the Commons: its intake is the mind's own conduit
@@ -86,8 +92,9 @@ def _commons_row_vector(row):
     _tid, _w, reasoning, meta, emb = row[:5]
     try:
         ts = float(str(reasoning).rsplit("@", 1)[1]) + 0.0005
-    except Exception:
-        ts = None
+    except Exception as exc:
+        ts = None                                        # not used by this tool; said, not made up
+        print("a Commons row without a readable time (%s): its order is the medium's own" % type(exc).__name__, file=sys.stderr)
     text = ""
     if isinstance(meta, dict):
         text = "\n\n".join(str(meta[k]) for k in ("text", "user_text", "assistant_text") if meta.get(k))
@@ -104,7 +111,7 @@ def _commons_row_vector(row):
 
 
 def read_commons_outcomes(path, n):
-    """The newest n deposits of a Commons checkpoint copy, oldest first, as the proto's River bucket sees them."""
+    """The newest n deposits of a Commons checkpoint copy, oldest first (legacy input: what the proto's encoder read before 2026-12-29)."""
     from commons import Commons
     medium = Commons()
     medium.restore(path)
@@ -132,8 +139,8 @@ def main(argv=None):
     ap.add_argument("--stage", choices=("restore", "init"), required=True,
                     help="restore: reset body + persist probe inputs/tokens + save; then run lenia/flow_probe.py on "
                          "the saved body (its own process) for the baselines; init: F0 capture with those baselines")
-    ap.add_argument("--traffic", help="(restore) copy of a River tract with the CC's OUTCOME entries")
-    ap.add_argument("--commons", help="(restore) copy of a Commons checkpoint (the River the proto reads)")
+    ap.add_argument("--traffic", help="(restore) LEGACY INPUT: copy of a tract with OUTCOME entries (the encoder no longer reads these)")
+    ap.add_argument("--commons", help="(restore) LEGACY INPUT: copy of a Commons checkpoint (the encoder no longer reads the Commons)")
     ap.add_argument("--commons-entries", type=int, default=32, help="newest deposits of --commons in the probe")
     ap.add_argument("--tokenizer", help="(restore) Qwen2.5 tokenizer dir")
     ap.add_argument("--docs", default=os.path.expanduser("~/docs"))
@@ -167,6 +174,9 @@ def main(argv=None):
         probe_mod = _load_by_path("uniai_flow_probe", os.path.join(
             os.path.dirname(sys.modules["lenia_engine"].__file__), "flow_probe.py"))
         outcomes = read_outcomes(a.traffic) if a.traffic else read_commons_outcomes(a.commons, a.commons_entries)
+        rep["input"] = "legacy"
+        rep["input_note"] = "the encoder now reads the mind's conduit (topology entries), not these outcomes"
+        print("LEGACY INPUT: the probe is built from outcomes the encoder no longer reads", file=sys.stderr)
         rep["traffic"] = a.traffic or a.commons
         rep["traffic_outcomes"] = len(outcomes)
         inputs, kinds = [], []
