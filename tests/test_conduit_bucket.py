@@ -219,13 +219,14 @@ def test_missing_vectors_are_counted_and_said(rig, caplog):
     assert any("without a usable vector" in r.getMessage() and r.levelno == logging.WARNING for r in caplog.records)
 
 
-def test_a_cycle_read_again_hands_nothing_over_twice(rig, monkeypatch):
+def test_a_cycle_read_again_hands_nothing_over_twice(rig):
     write, sock, _eco, hook, calls = rig
     write(1, [_far(i) for i in range(4)])
-    monkeypatch.setattr(sock, "_write_conduit_cursor", lambda *a, **k: False)    # the cursor cannot be written
+    sock._write_conduit_cursor = lambda *a, **k: False                            # the cursor cannot be written
     assert sock._read_river_delta() is None
     assert sock.conduit_status()["embeddings_held"] == 0 and sock.conduit_status()["fired_nodes"] == 0
-    monkeypatch.undo()
+    del sock._write_conduit_cursor                                                # (not monkeypatch.undo(): that
+    #                                                                               would also take the rig's own folders away)
     assert sock._read_river_delta() is not None                                   # the same entry, read again
     assert sock.conduit_status()["embeddings_held"] == 4 and sock.conduit_status()["fired_nodes"] == 4
 
