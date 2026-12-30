@@ -169,7 +169,8 @@ def _refusing(tmp_path, monkeypatch, rim):
 def test_twenty_two_of_anything_is_not_the_rim(rig, tmp_path, monkeypatch, caplog):
     """21 of the entries and one frozen node that is not one of them: the number fits, the rim does not."""
     write, sock, _eco, hook, _calls = rig
-    fake = _rim()[:21] + [{"category": "choice_clause", "description": "not it", "embedding": _far(77).tolist()}]
+    near = 0.8 * _rim_vec(21) / np.linalg.norm(_rim_vec(21)) + 0.2 * _far(77)      # a vector of this model's space, and not the entry
+    fake = _rim()[:21] + [{"category": "choice_clause", "description": "not it", "embedding": near.tolist()}]
     eco = _refusing(tmp_path, monkeypatch, fake)
     hook._engine._ecosystem = eco
     assert sum(1 for n in eco._ng.list_nodes(with_embedding=False) if n.constitutional) == 22
@@ -732,10 +733,10 @@ def test_the_socket_deposits_nothing_and_makes_no_instance():
 
 def test_no_violation_deposit_on_the_river_intake():
     for fn in ast.walk(_tree("elmer_hook.py")):
-        if isinstance(fn, ast.FunctionDef) and fn.name in ("_on_river_events", "_take_in_conduit", "_take_in_frame", "_refuse_conduit"):
+        if isinstance(fn, ast.FunctionDef) and fn.name in ("_on_river_events", "_take_in_conduit", "_take_in_frame", "_refuse_conduit", "_deposit_entry"):
             called = {n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
                       for n in ast.walk(fn) if isinstance(n, ast.Call)}
-            bad = [c for c in called if c.startswith(("deposit", "write_state", "_deposit", "get_commons"))]
+            bad = [c for c in called if c.startswith(("deposit", "write_state", "_deposit", "get_commons")) and c != "_deposit_entry"]
             assert not bad, "%s calls %r" % (fn.name, bad)
 
 

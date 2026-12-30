@@ -302,6 +302,8 @@ def test_a_writer_and_a_reader_side_by_side_lose_and_repeat_nothing(conduit):
     def writing():
         for t in range(1, 401):
             write(t, fired=["z"] * (t % 7))
+            if t % 20 == 0:
+                time.sleep(0.02)                                             # so that the file is emptied many times meanwhile
         done.set()
     w = threading.Thread(target=writing)
     w.start()
