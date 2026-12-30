@@ -15,6 +15,8 @@ Decision factors:
   - Autonomic state (SYMPATHETIC = stay light, PARASYMPATHETIC = go heavy)
 
 # ---- Changelog ----
+# [2026-12-30 02:08] DudeMan CC (laptop; brief conduit1229 addendum 20 point 7) -- stop() does not unload under a live monitor, and says so;
+#   the monitor's 60 s pause ends at the stop (it was a sleep)
 # [2026-10-14] Claude Code (Opus 5.5, lane atomic-saves) — proto_body_status.json written atomically
 #   What: _write_proto_body_status() writes through core.atomic_io.atomic_write_text (temp + fsync + os.replace).
 #   Why:  Josh 2026-10-14 "anything that can't risk a failed save, be atomic": an interrupted open('w') + json.dump
@@ -120,6 +122,7 @@ class BrainSwitcher:
         self._last_input_time: float = time.time()
         self._last_switch_time: float = 0.0
         self._monitor_thread: Optional[threading.Thread] = None
+        self._stopping = threading.Event()      # set by stop(): the monitor's pause ends at once
         self._running = False
         self._lock = threading.RLock()  # serialize registry and body lifecycle, including nested offers
         self._body_lock = threading.Lock()  # shared by proto + Tonic
@@ -283,6 +286,7 @@ class BrainSwitcher:
         if self._running:
             return
         self._running = True
+        self._stopping.clear()
         # Start both brains — VPS has 16GB, both fit (~7.5GB total)
         self._activate_both()
         self._monitor_thread = threading.Thread(
@@ -294,13 +298,18 @@ class BrainSwitcher:
         logger.info("BrainSwitcher started (checking every %.0fs)",
                      self._thresholds.check_interval)
 
-    def stop(self):
-        """Stop monitoring and unload active brain."""
+    def stop(self) -> bool:
+        """Stop monitoring and unload active brain. False = the monitor has not ended (it may be switching): nothing was unloaded."""
         self._running = False
+        self._stopping.set()
         if self._monitor_thread:
             self._monitor_thread.join(timeout=5)
+            if self._monitor_thread.is_alive():
+                logger.error("BrainSwitcher: the monitor did not end within 5 s: the brains are not unloaded under it")
+                return False
         self._deactivate_current()
         logger.info("BrainSwitcher stopped")
+        return True
 
     # -----------------------------------------------------------------
     # Resource monitoring
@@ -313,7 +322,7 @@ class BrainSwitcher:
                 self._evaluate_and_switch()
             except Exception as exc:
                 logger.error("BrainSwitcher monitor error: %s", exc)
-            time.sleep(self._thresholds.check_interval)
+            self._stopping.wait(self._thresholds.check_interval)
 
     def _evaluate_and_switch(self):
         """Check resources and shed ProtoUniBrain if memory gets tight."""

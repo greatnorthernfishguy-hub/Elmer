@@ -6,6 +6,12 @@ and the autonomic monitor.  Receives raw input, builds GraphSnapshots,
 routes through sockets, chains pipelines, and returns SocketOutputs.
 
 # ---- Changelog ----
+# [2026-12-30 02:08] DudeMan CC (laptop; brief conduit1229 addendum 20 point 7 and G; outside review 2 S1) -- no teardown under a live worker
+# What: stop() returns whether it ended; when the brain drain thread or the switcher's monitor has not ended after its join,
+#       the body is not unloaded, its weights are not written and its hooks stay. The ecosystem is saved all the same.
+# Why:  the thread was forgotten after 5 s even if alive, and unload() then ran beside a body pass in flight.
+# How:  the joins that were there; their result is looked at. The drain's 60 s pause ends at the stop (it was a sleep, so a
+#       join of 5 s found it alive nearly every time).
 # [2026-10-14] Claude Opus 5.5 (Executive, Josh "I'd like what Elmer embeds to be usable by Elmer") — #1113: the NG
 #   ecosystem recording embeds the raw input text, not "Inference on: Sensory input: N chars"; the Cricket rim can now fire on content.
 # [2026-10-14] Claude Code (Opus 5.5, lane mean-centre) — #1107: the Cricket check reads the forest result; loud rim load
@@ -457,23 +463,29 @@ class ElmerEngine:
         self._start_brain_drain()
         logger.info("BrainSwitcher loaded (delayed) — both brains active, drain thread running")
 
-    def stop(self) -> None:
-        """Graceful shutdown."""
+    def stop(self) -> bool:
+        """Graceful shutdown. False = a worker of the body has not ended, so the body was left as it is."""
         if not self._started:
-            return
+            return True
 
         logger.info("Stopping Elmer engine...")
-        self._stop_brain_drain()
-        if self._brain_switcher:
-            self._brain_switcher.stop()
-        self._socket_manager.unload_all()
+        ended = self._stop_brain_drain()
+        if ended and self._brain_switcher:
+            ended = self._brain_switcher.stop()
+        if ended:
+            self._socket_manager.unload_all()
+        else:
+            logger.error("Elmer engine: a worker of the body has not ended: no unload, no weights written, no hooks removed under it")
 
         if self._ecosystem:
-            self._ecosystem.shutdown()
+            self._ecosystem.shutdown()                  # saving is not tearing down
+        if not ended:
+            return False
 
         self._started = False
         self._starting = False
         logger.info("Elmer engine stopped")
+        return True
 
     # -----------------------------------------------------------------
     # Processing  (PRD §9)
@@ -753,9 +765,9 @@ class ElmerEngine:
         import threading
 
         self._brain_drain_running = True
+        self._brain_drain_wake = threading.Event()      # set by the stop: the loop's pauses end at once
 
         def _drain_loop():
-            import time as _time
             _cycle_interval = 60.0  # seconds between brain cycles
 
             while self._brain_drain_running:
@@ -776,7 +788,7 @@ class ElmerEngine:
                         self._process_brain_sockets_kissed(snapshot, context, [])
                     except Exception as exc:
                         logger.warning("Brain drain error: %s", exc)
-                    _time.sleep(1.0)
+                    self._brain_drain_wake.wait(1.0)
                 else:
                     # No conversation — run brain sockets anyway.
                     # ProtoUniBrain buckets the River from the Commons directly
@@ -794,7 +806,7 @@ class ElmerEngine:
                         )
                     except Exception as exc:
                         logger.debug("Brain idle cycle error: %s", exc)
-                    _time.sleep(_cycle_interval)
+                    self._brain_drain_wake.wait(_cycle_interval)
 
         self._brain_drain_thread = threading.Thread(
             target=_drain_loop,
@@ -804,12 +816,16 @@ class ElmerEngine:
         self._brain_drain_thread.start()
         logger.info("Brain drain thread started — brains process at their own pace")
 
-    def _stop_brain_drain(self) -> None:
-        """Stop the brain drain thread."""
+    def _stop_brain_drain(self) -> bool:
+        """Stop the brain drain thread. False = it is still in a pass of the body."""
         self._brain_drain_running = False
         if self._brain_drain_thread:
+            self._brain_drain_wake.set()
             self._brain_drain_thread.join(timeout=5)
+            if self._brain_drain_thread.is_alive():
+                return False
             self._brain_drain_thread = None
+        return True
 
     def _observe_kiss(self, snapshot: GraphSnapshot, context: dict) -> None:
         """Run KISS observation on the snapshot. Synchronous, cheap.
