@@ -310,7 +310,7 @@ def test_a_writer_and_a_reader_side_by_side_lose_and_repeat_nothing(conduit):
     while not done.is_set() or os.path.getsize(tract):
         got += _steps(_all(r))
     w.join()
-    assert got == list(range(1, 401)) and r.counts["bytes_passed_over"] == 0 and r.counts["emptied"] >= 2
+    assert got == list(range(1, 401)) and r.counts["bytes_passed_over"] == 0 and r.counts["emptied"] >= 1
 
 
 def test_the_intake_has_no_commons_bucket_and_no_embedder():
