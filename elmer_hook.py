@@ -19,6 +19,11 @@ stats() / health():
     and autonomic state.
 
 # ---- Changelog ----
+# [2026-12-29 22:26] DudeMan CC (laptop; brief conduit1229 addendum 16 points 1, 3) -- one entry that cannot be taken in no longer stops the conduit
+#   What: an entry with a vector that raises, is unusable, or whose payload cannot be unpacked is tried once a pulse and, by
+#         the gateway drain's rule, moved whole to the quarantine (core/mind_conduit.py failed()). No substrate at all is not
+#         counted against the entry. The status says when Elmer's substrate was last saved and what a crash loses.
+#   Why:  it was retried for ever, and everything behind it waited.
 # [2026-12-29 22:10] DudeMan CC (laptop; brief conduit1229 addendum 15 points 2, 3, 6; outside review 1: H3, H4, H5, M3, M6)
 #   What: (1) _take_in_conduit(), the LAST task of the pulse: each entry is named in the cursor, deposited, then
 #             acknowledged (core/mind_conduit.py); a pass uses at most half of the pulse's interval and leaves the rest in
@@ -257,14 +262,13 @@ _CONDUIT_COUNTS = {
     "passes_ended_by_their_time": 0,        # the rest of the backlog stayed in the file for the next pulse
     "passes_cut_by_the_stop": 0, "passes_without_a_body": 0, "passes_refused": 0, "pass_failures": 0,
     "vectors_refused": 0,                   # waiting in the file because the rim is not whole (ERROR); not lost
-    "entries_left_unfinished": 0,           # some vectors not taken in: tried again (ERROR)
-    "entries_undecoded": 0,                 # a whole frame whose payload is not an entry (ERROR)
+    "tries_failed": 0,                      # an entry not taken in whole: tried again, then quarantined (ERROR)
     "fired_nodes": 0, "vectors_missing": 0, "vectors_unusable": 0, "vectors_beyond_the_ids": 0,
     "entries_of_the_older_shape": 0,
 }
 _NOT_DEPOSITABLE = {
     "vectors_missing": "fired nodes came without a vector (the mind held none)",
-    "vectors_unusable": "vectors are not finite numbers of the substrate's own length and were not deposited",
+    "vectors_unusable": "vectors are not finite numbers of the substrate's own length and cannot be deposited",
     "vectors_beyond_the_ids": "vectors belong to no fired node the entry names and were not deposited",
     "entries_of_the_older_shape": "entries of the older shape (ids without vectors)",
 }
@@ -596,7 +600,8 @@ class ElmerHook(OpenClawAdapter):
         self._say = Say(logger)               # at once, then one line a minute per kind
         self._conduit = MindConduitReader()   # the one reader of the mind's conduit (this pulse's thread only)
         self._conduit_counts = dict(_CONDUIT_COUNTS)
-        self._unfinished = None               # (entry, its events not taken in yet): tried again before anything newer
+        self._unfinished = None               # (entry, its events not taken in yet, its unusable vectors): tried again first
+        self._absorb_cause = None             # what the substrate raised at the last event it did not take in
         self._refused_to = None               # how far a broken rim's refusal has already counted
 
     def _take_in_conduit(self) -> None:
@@ -657,41 +662,53 @@ class ElmerHook(OpenClawAdapter):
             self._say(logging.WARNING, "other_type", "Mind conduit: an entry of another type at %d was read past; %d so far",
                       frame.start, reader.counts["entries_of_another_type"])
             return reader.ack(frame)
-        if self._unfinished is not None and self._unfinished[0] == (frame.start, frame.end, frame.entry.timestamp):
-            events = self._unfinished[1]                # the same entry again: only what was not deposited the last time
+        key = (frame.start, frame.end, frame.entry.timestamp)
+        if self._unfinished is not None and self._unfinished[0] == key:
+            _key, events, unusable = self._unfinished   # the same entry again: only what was not deposited the last time
         else:
-            events = self._vectors_of(frame)
+            try:
+                events, unusable = self._vectors_of(frame)
+            except Exception as exc:
+                c["tries_failed"] += 1
+                return reader.failed(frame, "it is whole but cannot be unpacked: %s: %s" % (type(exc).__name__, exc))
         if events:
             if not reader.hold(frame):
                 return False
+            self._absorb_cause = None
             left = self._on_river_events(events)
-            if left:
-                self._unfinished = ((frame.start, frame.end, frame.entry.timestamp), left)
-                c["entries_left_unfinished"] += 1
-                self._say(logging.ERROR, "unfinished", "Mind conduit: %d of the %d vectors of the entry at %d were not taken in; it is "
-                          "not acknowledged and is tried again at the next pulse; %d times so far", len(left), len(events),
-                          frame.start, c["entries_left_unfinished"])
-                return False
-        self._unfinished = None
-        return reader.ack(frame)
+        else:
+            left = []
+        if not left and not unusable:
+            if self._unfinished is not None:
+                reader.taken_in(frame)
+                self._unfinished = None
+            return reader.ack(frame)
+        self._unfinished = (key, left, unusable)
+        c["tries_failed"] += 1
+        if left and self._absorb_cause is None:
+            self._say(logging.ERROR, "no_answer", "Mind conduit: the entry at %d waits: there is no substrate to take it in. That is not "
+                      "counted against the entry", frame.start)
+            return False
+        cause = "%d of its vectors raised %s" % (len(left), self._absorb_cause) if left else ""
+        if unusable:
+            cause += "%s%d of its vectors are not finite numbers of the substrate's length" % ("; " if cause else "", unusable)
+        done = reader.failed(frame, cause)
+        if done:
+            self._unfinished = None
+        return done
 
-    def _vectors_of(self, frame: Any) -> list:
-        """The entry's vectors as River events, in firing order: no target, no label, no success: the entry carries none."""
+    def _vectors_of(self, frame: Any) -> tuple:
+        """(events, how many vectors cannot be deposited): the entry's vectors as River events, in firing order: no target, no
+        label, no success: the entry carries none."""
         c = self._conduit_counts
         before = dict(c)
         ng = getattr(getattr(self._engine, "_ecosystem", None), "_ng", None)
-        try:
-            vectors = fired_vectors(frame.entry, getattr(ng, "_embedding_dim", None), c)
-        except Exception as exc:
-            c["entries_undecoded"] += 1
-            self._say(logging.ERROR, "undecoded", "Mind conduit: the entry at %d is whole but could not be unpacked (%s: %s): "
-                      "nothing of it is taken in; %d so far", frame.start, type(exc).__name__, exc, c["entries_undecoded"])
-            return []
+        vectors = fired_vectors(frame.entry, getattr(ng, "_embedding_dim", None), c)
         for key, text in _NOT_DEPOSITABLE.items():
             if c[key] > before[key]:
                 self._say(logging.WARNING, key, "Mind conduit: %d %s on the entry at %d; %d so far", c[key] - before[key], text,
                           frame.start, c[key])
-        return [{"embedding": v} for v in vectors]
+        return [{"embedding": v} for v in vectors], c["vectors_unusable"] - before["vectors_unusable"]
 
     def _refuse_conduit(self, start: int, until: float, broken: str) -> None:
         """The rim is not whole: nothing is deposited and nothing is acknowledged. The vectors stay in the file.
@@ -750,6 +767,19 @@ class ElmerHook(OpenClawAdapter):
         except Exception as exc:
             return "it could not be inspected (%s: %s)" % (type(exc).__name__, exc)
 
+    def _substrate_save_status(self) -> Dict[str, Any]:
+        """When Elmer's substrate was last saved. A crash loses what it learned since, from ANY source, the conduit's
+        acknowledged vectors among it: the cursor cannot protect that. The save itself is not this pulse's (only the
+        engine's stop makes one here)."""
+        out: Dict[str, Any] = {"a_crash_loses": "what Elmer's substrate learned since its last save, from any source"}
+        try:
+            path = self._engine._ecosystem._state_path
+            times = [os.stat(p).st_mtime for p in {str(path), str(path.with_suffix(".msgpack"))} if os.path.exists(p)]
+            out["substrate_last_saved_s_ago"] = round(time.time() - max(times)) if times else None      # None = never
+        except Exception as exc:
+            out["substrate_save_error"] = type(exc).__name__
+        return out
+
     def _conduit_status(self) -> Dict[str, Any]:
         """Counts only: what was read off the mind's conduit, what became of it, and what the River intake did with events."""
         out: Dict[str, Any] = {
@@ -763,6 +793,7 @@ class ElmerHook(OpenClawAdapter):
         }
         out.update(self._conduit_counts)
         out.update(self._conduit.status())
+        out.update(self._substrate_save_status())
         try:
             manager = getattr(self._engine, "_socket_manager", None)
             sock = manager.get_socket("elmer:proto_unibrain") if manager is not None else None
@@ -816,8 +847,12 @@ class ElmerHook(OpenClawAdapter):
                     target_id=target_id,
                     success=success,
                 )
-                if not result:
-                    raise RuntimeError("the substrate returned nothing: no deposit was made")
+                if not result:                  # the ecosystem's own answer when it holds no NG-Lite: no deposit was made
+                    left.append(event)
+                    self._river_events_failed += 1
+                    self._say(logging.ERROR, "no_ng", "River intake: the ecosystem holds no substrate: an event was not taken in; "
+                              "%d so far", self._river_events_failed)
+                    continue
                 # A deposit that landed on a rim node: the vendored NG-Lite learned nothing from it. Counted apart, never
                 # as deposited: no `violation:` deposit and no arousal write from this path (addendum 2.4).
                 if result.get("constitutional"):
@@ -826,6 +861,7 @@ class ElmerHook(OpenClawAdapter):
                     self._river_events_deposited += 1
             except Exception as exc:
                 left.append(event)
+                self._absorb_cause = "%s: %s" % (type(exc).__name__, exc)
                 self._river_events_failed += 1
                 self._say(logging.ERROR, "absorb", "River event absorption error: %s (%d failures so far)",
                           exc, self._river_events_failed)

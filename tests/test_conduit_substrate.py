@@ -3,6 +3,7 @@ Tests: the mind's fired-node vectors, read off its conduit, reach Elmer's ONE ex
 Elmer's existing River intake, behind the Cricket rim (brief conduit1229, Executive addenda 3, 6 and 7).
 
 # ---- Changelog ----
+# [2026-12-29 22:26] DudeMan CC (laptop; brief conduit1229 addendum 16 points 1, 2, 3) -- the quarantine; one reader, by program; the last save in the status
 # [2026-12-29 22:12] DudeMan CC (laptop; brief conduit1229 addendum 15 point 7) -- the hook's own pulse is what runs here
 #   What: _pulse_cycle / _pulse_loop / stop() themselves; an exit between read and intake and inside an entry; a rim of 22
 #         frozen nodes that are not the 22; a refusal that leaves the vectors in the file; a backlog over several pulses.
@@ -25,6 +26,7 @@ Elmer's existing River intake, behind the Cricket rim (brief conduit1229, Execut
 """
 
 import ast
+import json
 import logging
 import os
 import sys
@@ -35,6 +37,7 @@ import types
 import numpy as np
 import pytest
 
+import core.mind_conduit as elmer_mind_conduit                 # noqa: E402
 import elmer_hook                                              # noqa: E402
 from elmer_hook import ElmerHook                               # noqa: E402
 from core.proto_brain_socket import ProtoUniBrainSocket        # noqa: E402
@@ -243,7 +246,7 @@ def test_what_cannot_be_deposited_is_named(rig, caplog):
     write(1, [_far(1), None, _far(2)])
     write(2, [_far(3), _far(4)], with_field=False)              # an entry of the older shape
     write(3, [_far(5), _far(6), _far(7)], ids=2)                # one vector more than fired nodes
-    write(4, [_far(8), np.full(DIM, np.nan), np.ones(5)])       # not finite; not the substrate's length
+    write(4, [_far(8), np.full(DIM, np.nan), np.ones(5)])       # not finite; not the substrate's length: it waits for its tries
     with caplog.at_level(logging.WARNING, logger=elmer_hook.logger.name):
         hook._pulse_cycle()
     st = hook._conduit_status()
@@ -285,24 +288,123 @@ def test_an_exit_inside_an_entry_repeats_that_entry_only_and_counts_it(rig, monk
     assert again._conduit_status()["entries_reread_after_an_exit"] == 1 and "may reinforce twice" in caplog.text
 
 
-def test_a_vector_that_is_not_taken_in_is_tried_again_alone_and_nothing_behind_it_is_acknowledged(rig, monkeypatch, caplog):
+def _poison(eco, monkeypatch, bad, calls):
+    spied, tried = eco.record_outcome, []
+
+    def raises(**kw):
+        if np.array_equal(kw["embedding"], bad):
+            tried.append(1)
+            raise ValueError("poison")
+        return spied(**kw)
+    monkeypatch.setattr(eco, "record_outcome", raises)
+    return spied, tried
+
+
+def _quarantined(tract):
+    import msgpack
+    import ng_tract
+    p = tract + ".quarantine"
+    return [msgpack.unpackb(bytes(e.raw()), raw=False)["timestep"] for e in ng_tract.TractReader(open(p, "rb").read())] if os.path.exists(p) else []
+
+
+def test_one_poisoned_entry_is_quarantined_whole_and_every_good_one_is_taken_in(rig, monkeypatch, caplog):
+    write, _sock, eco, hook, calls = rig
+    monkeypatch.delenv("CC_NG_DRAIN_MAX_RETRIES", raising=False)
+    write(1, [_far(1), _far(2)])
+    before = os.path.getsize(write.tract)
+    write(2, [_far(10), _far(11), _far(12)])
+    poisoned = open(write.tract, "rb").read()[before:]
+    for t in (3, 4):
+        write(t, [_far(t * 100 + i) for i in range(4)])
+    _spied, tried = _poison(eco, monkeypatch, _far(11), calls)
+    with caplog.at_level(logging.ERROR):
+        for n in range(1, 6):
+            hook._pulse_cycle()
+            assert len(calls) == 4 and _quarantined(write.tract) == [], "try %d: its two good vectors once, nothing behind it yet" % n
+        hook._pulse_cycle()                                     # the gateway drain's rule: 5 retries after the first try
+    assert len(tried) == 6 and len(calls) == 4 + 8, "every good entry is in, in the same pulse as the quarantine"
+    assert open(write.tract + ".quarantine", "rb").read() == poisoned, "WHOLE: its own raw bytes"
+    st = hook._conduit_status()
+    assert (st["entries_quarantined"], st["entries_acknowledged"], st["quarantine_bytes"], st["bytes_not_yet_taken_in"]) == (1, 3, len(poisoned), 0)
+    assert "failed 6 times" in caplog.text and "ValueError: poison" in caplog.text and "at %d " % before in caplog.text
+    assert json.load(open(write.tract + ".retries")) == {}
+
+
+def test_the_tries_are_counted_across_a_restart_and_by_the_gateways_own_key(rig, monkeypatch):
+    write, sock, eco, hook, calls = rig
+    monkeypatch.setenv("CC_NG_DRAIN_MAX_RETRIES", "2")
+    write(1, [_far(11)]), write(2, [_far(5)])
+    _poison(eco, monkeypatch, _far(11), calls)
+    hook._pulse_cycle(), hook._pulse_cycle()
+    again = _make_hook(eco, sock)
+    again._pulse_cycle()
+    assert _quarantined(write.tract) == [1] and len(calls) == 1
+    for raw, n in (("0", 5), ("-1", 5), ("many", 5), ("", 5), ("7", 7)):
+        monkeypatch.setenv("CC_NG_DRAIN_MAX_RETRIES", raw)
+        assert elmer_mind_conduit.max_retries() == n
+
+
+def test_an_entry_that_recovers_is_taken_in_and_its_tries_are_forgotten(rig, monkeypatch):
     write, _sock, eco, hook, calls = rig
     write(1, [_far(i) for i in range(5)]), write(2, [_far(50)])
-    spied, bad = eco.record_outcome, _far(2)
-
-    def fails(**kw):
-        if np.array_equal(kw["embedding"], bad):
-            return {}                                           # the substrate answers with nothing: no deposit
-        return spied(**kw)
-    monkeypatch.setattr(eco, "record_outcome", fails)
-    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
-        hook._pulse_cycle(), hook._pulse_cycle()
+    spied, _tried = _poison(eco, monkeypatch, _far(2), calls)
+    hook._pulse_cycle(), hook._pulse_cycle()
     st = hook._conduit_status()
-    assert len(calls) == 4 and st["embeddings_deposited"] == 4, "the four are not deposited a second time; {} is not a deposit"
-    assert st["entries_acknowledged"] == 0 and st["events_not_taken_in"] == 2 and "not acknowledged" in caplog.text
+    assert len(calls) == 4 and st["embeddings_deposited"] == 4 and st["entries_acknowledged"] == 0, "the four not a second time"
     monkeypatch.setattr(eco, "record_outcome", spied)
     hook._pulse_cycle()
-    assert len(calls) == 6 and hook._conduit_status()["entries_acknowledged"] == 2
+    assert len(calls) == 6 and hook._conduit_status()["entries_acknowledged"] == 2 and _quarantined(write.tract) == []
+    assert json.load(open(write.tract + ".retries")) == {}
+
+
+def test_with_no_substrate_at_all_nothing_is_counted_against_an_entry(rig, monkeypatch, caplog):
+    write, _sock, eco, hook, calls = rig
+    write(1, [_far(1)])
+    spied = eco.record_outcome
+    monkeypatch.setattr(eco, "record_outcome", lambda **kw: {})   # the ecosystem's answer when it holds no NG-Lite
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        for _ in range(9):
+            hook._pulse_cycle()
+    st = hook._conduit_status()
+    assert st["embeddings_deposited"] == 0 and st["entries_quarantined"] == 0 and "not counted against the entry" in caplog.text
+    monkeypatch.setattr(eco, "record_outcome", spied)
+    hook._pulse_cycle()
+    assert len(calls) == 1 and hook._conduit_status()["entries_acknowledged"] == 1
+
+
+def test_a_quarantine_that_cannot_be_written_throws_nothing_away(rig, monkeypatch, caplog):
+    write, _sock, eco, hook, calls = rig
+    monkeypatch.setenv("CC_NG_DRAIN_MAX_RETRIES", "1")
+    write(1, [_far(11)])
+    os.makedirs(write.tract + ".quarantine")
+    _poison(eco, monkeypatch, _far(11), calls)
+    size = os.path.getsize(write.tract)
+    with caplog.at_level(logging.ERROR):
+        for _ in range(3):
+            hook._pulse_cycle()
+    assert os.path.getsize(write.tract) == size and hook._conduit.counts["quarantine_failures"] == 2 and "it stays in the file" in caplog.text
+
+
+def test_an_entry_that_cannot_be_unpacked_or_deposited_is_quarantined_not_dropped(rig, monkeypatch):
+    import ng_tract
+    write, _sock, _eco, hook, calls = rig
+    monkeypatch.setenv("CC_NG_DRAIN_MAX_RETRIES", "1")
+    os.makedirs(os.path.dirname(write.tract), exist_ok=True)
+    ng_tract.deposit_topology(b"\xc1 not msgpack", "neurograph", [write.tract])
+    write(2, [_far(1), np.full(DIM, np.nan)])
+    write(3, [_far(2)])
+    for _ in range(5):
+        hook._pulse_cycle()
+    st = hook._conduit_status()
+    assert len(calls) == 2 and st["entries_quarantined"] == 2 and st["entries_acknowledged"] == 1 and st["vectors_unusable"] == 1
+
+
+def test_the_status_says_when_the_substrate_was_last_saved(rig):
+    _write, _sock, eco, hook, _calls = rig
+    assert hook._conduit_status()["substrate_last_saved_s_ago"] is None, "never"
+    eco.save()
+    st = hook._conduit_status()
+    assert 0 <= st["substrate_last_saved_s_ago"] < 60 and "since its last save" in st["a_crash_loses"]
 
 
 def test_a_replaced_or_absent_body_loses_no_vector(rig):
@@ -492,3 +594,36 @@ def test_no_violation_deposit_on_the_river_intake():
                       for n in ast.walk(fn) if isinstance(n, ast.Call)}
             bad = [c for c in called if c.startswith(("deposit", "write_state", "_deposit", "get_commons"))]
             assert not bad, "%s calls %r" % (fn.name, bad)
+
+
+def test_there_is_one_reader_of_the_conduit_in_elmer():
+    """LAW 3: the reader MOVED out of the socket. Looked for by program in every source of Elmer's own."""
+    vendored = {"ng_tract_bridge.py"}                           # reads <peer>/elmer.tract only: never this file (its module id is elmer)
+    legacy = {os.path.join("scripts", "proto_flow_f0_restore.py")}   # an offline tool, on a copy given on its command line
+    readers, paths, old = set(), set(), []
+    gone = {"_conduit_paths", "_read_conduit_cursor", "_write_conduit_cursor", "_empty_read_conduit", "_unpack_fired_embeddings",
+            "take_fired_embeddings", "conduit_status", "_take_conduit_events", "_CONDUIT_EMPTY_BYTES"}
+    for base, dirs, files in os.walk(ROOT):
+        dirs[:] = [d for d in dirs if d not in ("tests", ".git", "__pycache__")]
+        for f in files:
+            rel = os.path.relpath(os.path.join(base, f), ROOT)
+            if not f.endswith(".py"):
+                continue
+            tree = ast.parse(open(os.path.join(base, f)).read())
+            docs = {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef)) and n.body
+                    and isinstance(n.body[0], ast.Expr)}
+            for n in ast.walk(tree):
+                name = getattr(n, "attr", None) or getattr(n, "id", None) or getattr(n, "name", None)
+                if name == "TractReader":
+                    readers.add(rel)
+                if name in gone:
+                    old.append((rel, name))
+                if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "join":
+                    words = [a.value for a in n.args if isinstance(a, ast.Constant)]
+                    if "neurograph" in words and "proto_unibrain" in words:
+                        paths.add(rel)
+                if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs and "proto_unibrain.tract" in n.value:
+                    paths.add(rel)
+    here = os.path.join("core", "mind_conduit.py")
+    assert readers - vendored - legacy == {here}, readers
+    assert paths == {here} and old == [], (paths, old)

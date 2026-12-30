@@ -20,11 +20,21 @@ EVERY BYTE PASSED OVER IS NAMED, with its position. A frame is checked here (mag
 decodes it, because the wheel's reader passes over damage without a word. After damage the next whole, checksum-valid
 frame is looked for; what lies between is counted by kind and said.
 
+AN ENTRY THAT CANNOT BE TAKEN IN does not hold up what is behind it for ever. The gateway drain's own rule (#920,
+cc_ng_organism.drain_ingest_tract): its failed tries are counted in a durable file beside the tract (<tract>.retries, by the
+frame's sha256); after CC_NG_DRAIN_MAX_RETRIES retries (default 5, so 6 tries, one a pulse) its raw bytes are appended WHOLE to
+<tract>.quarantine, append-only and synced, and only then does the cursor move past it. A try that got no answer because
+there is no substrate at all is not the entry's failure and is not counted (#1302).
+
 Locks: flock(LOCK_SH) while a frame is read, flock(LOCK_EX) while the file is emptied, on the file itself. The wheel's
 append takes LOCK_EX on it and re-checks the inode (ng-tract-rs e848af1, src/tract_write.rs), so no frame is ever seen
 half-written and none is lost to an emptying. A writer without that lock must not be used on this file.
 
 # ---- Changelog ----
+# [2026-12-29 22:26] DudeMan CC (laptop; brief conduit1229 addendum 16 point 1) -- an entry that keeps failing goes to a quarantine
+#   What: failed(): tries counted per frame, then the raw frame WHOLE in <tract>.quarantine and the cursor past it.
+#   Why:  one entry that can never be deposited held up everything behind it until the file reached its bound.
+#   How:  the gateway drain's rule and its own key (CC_NG_DRAIN_MAX_RETRIES), in kind; no number of this file's own.
 # [2026-12-29 22:08] DudeMan CC (laptop; brief conduit1229 addendum 15 point 2, outside review 1: H3, H4, H5, L2) -- created
 #   What: the reader and its cursor, moved out of core/proto_brain_socket.py (_read_river_delta) and repaired as above.
 #   Why:  the old reader moved the cursor to the file's end and kept the vectors in memory for a later pulse; it could
@@ -37,6 +47,7 @@ half-written and none is lost to an emptying. A writer without that lock must no
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -57,6 +68,13 @@ _MAGIC = b"BT"
 _ENVELOPE = 24
 _PIECE = 1024 * 1024
 _SAY_EVERY_S = 60.0
+_MAX_RETRIES_DEFAULT = 5                    # the gateway drain's own (cc-ng-daemon.py DRAIN_MAX_RETRIES_DEFAULT)
+
+
+def max_retries() -> int:
+    """The gateway drain's own bound and key: retries after the first failed try. Zero, negative or no number = the default."""
+    raw = os.environ.get("CC_NG_DRAIN_MAX_RETRIES", "").strip()
+    return int(raw) if raw.isdigit() and int(raw) > 0 else _MAX_RETRIES_DEFAULT
 
 
 class Frame(NamedTuple):
@@ -132,7 +150,7 @@ class MindConduitReader:
         self.counts: Dict[str, int] = {
             "entries_acknowledged": 0, "entries_of_another_type": 0, "entries_reread_after_an_exit": 0,
             "bytes_passed_over": 0, "emptied": 0, "empty_failures": 0, "cursor_write_failures": 0,
-            "cursors_of_another_file": 0, "read_failures": 0, **{k: 0 for k in self.PASSED}}
+            "cursors_of_another_file": 0, "read_failures": 0, "entries_quarantined": 0, "quarantine_failures": 0, **{k: 0 for k in self.PASSED}}
 
     # ----------------------------------------------------------------- paths and cursor
 
@@ -294,6 +312,89 @@ class MindConduitReader:
         self.position, self._owed = 0, None
         self._store_cursor(0)
 
+    # ----------------------------------------------------------------- an entry that keeps failing
+
+    def failed(self, frame: Frame, cause: str) -> bool:
+        """One more failed try of this entry. True = it was moved to the quarantine and acknowledged: go on behind it.
+        False = it stays where it is and is tried again at the next pulse."""
+        tract, _ = self.paths()
+        raw = self._raw(frame)
+        key, tries = hashlib.sha256(raw).hexdigest(), self._tries()
+        tries[key] = tries.get(key, 0) + 1
+        if tries[key] <= max_retries():
+            self._store_tries(tries)
+            self._say(logging.ERROR, "failing", "Mind conduit: the entry at %d was not taken in (%s): try %d of %d; it is tried again at "
+                      "the next pulse and what is behind it waits", frame.start, cause, tries[key], max_retries() + 1)
+            return False
+        try:
+            self._quarantine(tract + ".quarantine", raw)
+        except Exception as exc:  # noqa: BLE001 -- never thrown away: it stays in the file
+            self.counts["quarantine_failures"] += 1
+            self._store_tries(tries)
+            self._say(logging.ERROR, "quarantine", "Mind conduit: the entry at %d cannot be written to the quarantine (%s: %s): it stays "
+                      "in the file and holds up what is behind it; %d such failures so far", frame.start, type(exc).__name__, exc,
+                      self.counts["quarantine_failures"])
+            return False
+        self.counts["entries_quarantined"] += 1
+        logger.error("Mind conduit: the entry at %d (%d bytes) failed %d times (%s) and was moved WHOLE to %s.quarantine; %d so far",
+                     frame.start, len(raw), tries.pop(key), cause, tract, self.counts["entries_quarantined"])
+        self._store_tries(tries)
+        self.counts["entries_acknowledged"] -= 1         # ack() counts it; it was not taken in
+        return self.ack(frame)
+
+    def taken_in(self, frame: Frame) -> None:
+        """An entry that had failed before is in: its count of tries goes."""
+        tries = self._tries()
+        if tries and tries.pop(hashlib.sha256(self._raw(frame)).hexdigest(), None) is not None:
+            self._store_tries(tries)
+
+    def _raw(self, frame: Frame) -> bytes:
+        with open(self.paths()[0], "rb") as f:
+            fcntl.flock(f.fileno(), fcntl.LOCK_SH)
+            f.seek(frame.start)
+            return f.read(frame.end - frame.start)
+
+    def _tries(self) -> Dict[str, int]:
+        path = self.paths()[0] + ".retries"
+        try:
+            with open(path) as f:
+                return {str(k): int(v) for k, v in json.load(f).items()}
+        except FileNotFoundError:
+            return {}
+        except Exception as exc:  # noqa: BLE001
+            self._say(logging.WARNING, "tries", "Mind conduit: %s cannot be read (%s): the tries are counted from zero", path, type(exc).__name__)
+            return {}
+
+    def _store_tries(self, tries: Dict[str, int]) -> None:
+        path = self.paths()[0] + ".retries"
+        try:
+            with open(path + ".tmp", "w") as f:
+                json.dump(tries, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(path + ".tmp", path)
+        except Exception as exc:  # noqa: BLE001
+            self._say(logging.WARNING, "tries_store", "Mind conduit: %s cannot be written (%s: %s): the entry gets extra tries", path,
+                      type(exc).__name__, exc)
+
+    @staticmethod
+    def _quarantine(path: str, raw: bytes) -> None:
+        """Append one raw frame, durably. Append-only; a frame the file already ends with (a crash before the cursor) is not doubled."""
+        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "r+b") as f:
+            size = f.seek(0, os.SEEK_END)
+            f.seek(max(0, size - len(raw)))
+            if f.read(len(raw)) != raw:
+                f.seek(0, os.SEEK_END)
+                f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        folder = os.open(os.path.dirname(path), os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
+
     # ----------------------------------------------------------------- frames
 
     def _read(self, f: Any, pos: int, size: int) -> Frame:
@@ -363,4 +464,11 @@ class MindConduitReader:
             out.update(file_bytes=0, bytes_not_yet_taken_in=0)
         except OSError as exc:
             out["file_error"] = type(exc).__name__
+        try:
+            out["quarantine_bytes"] = os.stat(self.paths()[0] + ".quarantine").st_size
+        except FileNotFoundError:
+            out["quarantine_bytes"] = 0
+        except OSError as exc:
+            out["quarantine_error"] = type(exc).__name__
+        out["max_retries"] = max_retries()
         return out
