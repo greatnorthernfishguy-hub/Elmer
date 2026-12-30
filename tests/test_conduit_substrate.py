@@ -703,6 +703,11 @@ def test_the_conduit_has_one_call_site_on_the_pulse():
     assert [fn for fn, _ in _calls_of(_tree("elmer_hook.py"), "_pulse_cycle")] == ["_pulse_loop"]
 
 
+def test_the_save_is_a_task_of_its_own_never_part_of_the_conduits_pass():
+    tree = _tree("elmer_hook.py")
+    assert sorted(fn for fn, _ in _calls_of(tree, "_save_own_substrate")) == ["_pulse_cycle", "stop"]
+
+
 def test_nothing_under_a_text_turn_touches_the_conduit():
     for rel, names in (("elmer_hook.py", ("_module_on_message", "_process_message", "on_message", "_enrich_context")),
                        ("runtime/engine.py", ("process_text",))):

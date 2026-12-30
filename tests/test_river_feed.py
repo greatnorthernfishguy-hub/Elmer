@@ -277,7 +277,7 @@ def test_an_append_that_arrives_inside_the_emptying_is_never_lost(conduit, monke
     write, tract, cursor = conduit
     write(1)
     r = MindConduitReader()
-    inside, t = threading.Event(), None
+    waited, t = [], None
     real = os.ftruncate
 
     def cut(fd, n):
@@ -285,14 +285,25 @@ def test_an_append_that_arrives_inside_the_emptying_is_never_lost(conduit, monke
         t = threading.Thread(target=write, args=(2,))
         t.start()
         time.sleep(0.3)                                                      # the wheel's append is waiting for this lock
-        inside.set()
-        assert t.is_alive(), "the append waits outside while the file is cut"
+        waited.append(t.is_alive())                                          # (asserted outside: empty() lets no exception out)
         real(fd, n)
     monkeypatch.setattr(os, "ftruncate", cut)
     assert _steps(_all(r)) == [1]
     t.join(10)
     monkeypatch.setattr(os, "ftruncate", real)
-    assert inside.is_set() and _steps(_all(r)) == [2]
+    assert waited == [True], "the append waited outside while the file was cut"
+    assert _steps(_all(r)) == [2]
+
+
+def test_what_was_appended_after_the_last_read_is_never_cut(conduit):
+    write, tract, cursor = conduit
+    write(1)
+    r = MindConduitReader()
+    for f in r.frames(r.begin()):
+        r.ack(f)
+    write(2)                                                                 # between the last read and the emptying
+    assert r.empty(r.position) is False and r.counts["emptied"] == 0
+    assert _steps(_all(r)) == [2] and r.counts["bytes_passed_over"] == 0
 
 
 def test_a_writer_and_a_reader_side_by_side_lose_and_repeat_nothing(conduit):
