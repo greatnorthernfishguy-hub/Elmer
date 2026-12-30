@@ -19,6 +19,24 @@ stats() / health():
     and autonomic state.
 
 # ---- Changelog ----
+# [2026-12-29 15:08] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 addenda 6 + 7) -- the mind's fired-node
+#   vectors reach Elmer's existing bucket through the existing River intake
+#   What: (1) _pulse_cycle() hands the fired-node vectors the proto socket read off the mind's conduit to
+#             _on_river_events() as events: ONE call, on the pulse thread (Elmer's own 30 s / 10 s clock), never under a
+#             text turn. No second deposit loop, no second bucket instance, no new consumer.
+#         (2) _on_river_events() (changed in place, LAW 3): an absorption error is a WARNING with a running count (was
+#             DEBUG, silent); it counts events seen, deposited, deposits that came back `constitutional` (landed on a
+#             rim node: learned nothing, by the vendored NG-Lite) and events without a vector. Its rules are unchanged:
+#             the event's own target if it carries one, else 'river:event'; success defaults to True.
+#         (3) No `violation:` deposit and no arousal write from this path: a rim hit is counted, nothing else.
+#         (4) _module_stats() carries the counts under 'mind_conduit'.
+#         (5) The conduit's vectors are deposited only when all 22 rim entries are seeded in the instance; otherwise
+#             they are NOT deposited, counted (refused_rim_incomplete) and said at ERROR on every pulse that has any.
+#   Why:  the Executive's addenda 6 and 7 with the architect's ruling ("Just deposits and buckets... all experience is
+#         deposited raw, to be worked by the mind's own mechanisms").
+#   How:  the vectors are taken from the socket's take_fired_embeddings() (core/proto_brain_socket.py), which owns the
+#         conduit's only cursor. NOTHING READS THESE DEPOSITS AS INTENT YET: the only get_context call
+#         (runtime/engine.py process_text) runs on text turns and this hook drops its result.
 # [2026-09-11] Codex — #426 retain CC Tonic discovery after delayed body loading.
 # What: register a provider instead of testing CC readiness only once.
 # Why: CC engine construction is deferred and can finish after this callback.
@@ -194,6 +212,12 @@ def _elmer_health_surprise(m: dict) -> float:
     return max(0.0, (COHERENCE_HEALTHY - coherence) / COHERENCE_HEALTHY)
 
 
+# The Cricket rim of Elmer's bucket instance: data/constitutional_embeddings.json holds 22 entries in four
+# categories (choice_clause, duck_ethics, person_protection, substrate_self_preservation). The mind's conduit vectors
+# are deposited only when all 22 are seeded (Executive addendum 3: "fail loud unless all 22 seeded").
+_RIM_ENTRIES_REQUIRED = 22
+
+
 class ElmerHook(OpenClawAdapter):
     """OpenClaw skill hook for the Elmer cognitive substrate.
 
@@ -264,6 +288,14 @@ class ElmerHook(OpenClawAdapter):
         # --- #109 Pulse loop infrastructure ---
         self._shutdown_event = threading.Event()
         self._in_conversation = False
+        # River intake counts (numbers only; _conduit_status()).
+        self._river_events_seen = 0           # events handed to _on_river_events
+        self._river_events_deposited = 0      # of those, deposited into Elmer's bucket instance
+        self._river_events_constitutional = 0 # of those, deposits that landed on a rim node (nothing learned)
+        self._river_events_no_embedding = 0   # events that carried no vector (skipped, as before)
+        self._river_events_failed = 0         # absorption errors (WARNING)
+        self._river_take_failures = 0         # failures taking the conduit's vectors from the proto socket
+        self._river_refused_rim_incomplete = 0  # conduit vectors NOT deposited because the rim was not whole (ERROR)
         self._resting_interval = 30.0
         self._conversation_interval = 10.0
 
@@ -421,6 +453,9 @@ class ElmerHook(OpenClawAdapter):
         """
         # Drain tracts. Calls _on_river_events() for LAW 7-compliant absorption.
         self._drain_river()
+        # The mind's own conduit: every fired node's raw vector, in firing order, uncapped, to the same intake.
+        # The ONE call site for the conduit's vectors; it lives on this pulse (LAW 8), not under a text turn.
+        self._on_river_events(self._take_conduit_events())
         # Bucket NG substrate metrics from the Commons (#329).
         self._bucket_commons_substrate()
         # Deposit Elmer's substrate health to Commons for THC/Immunis (#329).
@@ -502,6 +537,66 @@ class ElmerHook(OpenClawAdapter):
             return (s / t) if t else 0.0
         return None
 
+    def _take_conduit_events(self) -> list:
+        """The fired-node vectors the proto socket read off the mind's conduit since the last pulse, as River events.
+
+        Takes only: the socket owns the conduit's one cursor and reads it on the brain drain thread. [] when there
+        is no proto socket (not loaded yet) or nothing new.
+        """
+        try:
+            manager = getattr(self._engine, "_socket_manager", None)
+            sock = manager.get_socket("elmer:proto_unibrain") if manager is not None else None
+            take = getattr(sock, "take_fired_embeddings", None)
+            events = take() if take is not None else []
+            if not events:
+                return []
+            seeded = self._rim_nodes_seeded()
+            if seeded != _RIM_ENTRIES_REQUIRED:
+                # The rim is not whole: nothing is put into a bucket that could later be dipped without it.
+                self._river_refused_rim_incomplete += len(events)
+                logger.error("Cricket rim NOT WHOLE: %d of %d entries are seeded in Elmer's bucket instance. %d "
+                             "fired-node vectors of the mind's conduit were NOT deposited (%d refused so far)",
+                             seeded, _RIM_ENTRIES_REQUIRED, len(events), self._river_refused_rim_incomplete)
+                return []
+            return events
+        except Exception as exc:
+            self._river_take_failures += 1
+            logger.warning("Mind conduit: the fired-node vectors could not be taken from the proto socket (%s); "
+                           "%d such failures so far", exc, self._river_take_failures)
+            return []
+
+    def _rim_nodes_seeded(self) -> int:
+        """How many rim (constitutional) nodes Elmer's ONE bucket instance holds right now. -1 = it cannot be told."""
+        try:
+            eco = getattr(self._engine, "_ecosystem", None)
+            ng = getattr(eco, "_ng", None)
+            return sum(1 for n in ng.list_nodes(with_embedding=False) if getattr(n, "constitutional", False))
+        except Exception:
+            return -1
+
+    def _conduit_status(self) -> Dict[str, Any]:
+        """Counts only: what was taken off the mind's conduit and what the River intake did with events."""
+        out: Dict[str, Any] = {
+            "events_seen": self._river_events_seen,
+            "embeddings_deposited": self._river_events_deposited,
+            "deposits_constitutional": self._river_events_constitutional,
+            "events_without_embedding": self._river_events_no_embedding,
+            "failures": self._river_events_failed,
+            "take_failures": self._river_take_failures,
+            "refused_rim_incomplete": self._river_refused_rim_incomplete,
+            "rim_nodes_seeded": self._rim_nodes_seeded(),
+            "rim_nodes_required": _RIM_ENTRIES_REQUIRED,
+        }
+        try:
+            manager = getattr(self._engine, "_socket_manager", None)
+            sock = manager.get_socket("elmer:proto_unibrain") if manager is not None else None
+            status = getattr(sock, "conduit_status", None)
+            if status is not None:
+                out.update(status())
+        except Exception as exc:
+            out["socket_status_error"] = type(exc).__name__
+        return out
+
     def _on_river_events(self, events: list) -> None:
         """Absorb raw River topology into Elmer's substrate. Restores #154.
 
@@ -525,19 +620,28 @@ class ElmerHook(OpenClawAdapter):
                     emb = np.asarray(raw, dtype=np.float32) if raw is not None else None
                 else:
                     emb = None
+                self._river_events_seen += 1
                 if emb is None or not len(emb):
+                    self._river_events_no_embedding += 1
                     continue
                 target_id = (event.get('target_id', 'river:event') if isinstance(event, dict)
                              else getattr(event, 'target_id', 'river:event'))
                 success = (event.get('success', True) if isinstance(event, dict)
                            else bool(getattr(event, 'success', True)))
-                eco.record_outcome(
+                result = eco.record_outcome(
                     embedding=np.asarray(emb, dtype=np.float32),
                     target_id=target_id,
                     success=success,
                 )
+                self._river_events_deposited += 1
+                # A deposit that landed on a rim node: the vendored NG-Lite learned nothing from it. Counted only:
+                # no `violation:` deposit and no arousal write from this path (addendum 2.4).
+                if isinstance(result, dict) and result.get("constitutional"):
+                    self._river_events_constitutional += 1
             except Exception as exc:
-                logger.debug("River event absorption error: %s", exc)
+                self._river_events_failed += 1
+                logger.warning("River event absorption error: %s (%d failures so far)",
+                               exc, self._river_events_failed)
 
     def on_conversation_started(self):
         """Mode swap: shorter pulse interval during active conversation."""
@@ -747,6 +851,7 @@ class ElmerHook(OpenClawAdapter):
         pipelines = h.get("pipelines") or {}
         return {
             "started": True,
+            "mind_conduit": self._conduit_status(),
             "autonomic_state": h.get("autonomic_state", "PARASYMPATHETIC"),
             "process_count": h.get("process_count", 0),
             "proto_unibrain": sockets.get("elmer:proto_unibrain", {}).get("status", "offline"),

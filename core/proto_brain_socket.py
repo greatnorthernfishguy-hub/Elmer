@@ -9,6 +9,20 @@ Runs alongside the frozen BrainSocket. The frozen one is the stable
 reference. This one is alive and learning.
 
 # ---- Changelog ----
+# [2026-12-29 15:08] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 addenda 6 + 7) -- the conduit's fired-node
+#   vectors are held for Elmer's existing River intake
+#   What: _read_river_delta() also unpacks the eighth field of EVERY topology entry it reads (fired_node_embeddings, one
+#         raw <f4 vector or nil per fired node, in the mind's firing order) and holds the vectors, in the order read,
+#         until take_fired_embeddings() hands them over as events ({'embedding': vector}: no target, no label, nothing
+#         invented). Counts: _river_fired_nodes, _river_embeddings_held_total, _river_embeddings_missing (WARN, counted),
+#         _river_entries_undecoded (WARN, counted), _river_entries_without_field.
+#   Why:  the Executive's addenda 6 and 7 (the architect's ruling: deposits and buckets only): every fired node's vector
+#         goes raw, uncapped, into Elmer's ONE existing bucket instance through Elmer's existing intake
+#         (elmer_hook._on_river_events). This socket owns the conduit's only cursor, so it is the only place the
+#         entries can be unpacked; it deposits NOTHING itself and holds no loop over a bucket.
+#   How:  vectors are collected per read and added to the held list only after the cursor is written, so a cycle whose
+#         cursor write failed (and is read again) does not hand the same vectors over twice. No cap anywhere: the held
+#         list grows until Elmer's pulse takes it (count in conduit_status()).
 # [2026-12-29 13:28] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 PART B) -- the body reads its own mind's conduit again
 #   What: (1) _read_river_delta() (same name, restored in place: LAW 3) reads tracts/neurograph/proto_unibrain.tract
 #             from its cursor (proto_unibrain.cursor), as the #249/#251 reader did, with their fixes kept: the
@@ -207,6 +221,7 @@ import contextlib
 import gc
 import logging
 import os
+import threading
 import time
 from typing import Any, Dict
 
@@ -334,6 +349,14 @@ class ProtoUniBrainSocket(ElmerSocket):
         self._river_entries = 0          # entries read off the conduit in total
         self._river_passed = 0           # of those, entries the encoder did not get (it takes one a forward)
         self._river_emptied = 0          # times the fully read conduit was emptied
+        self._river_fired_lock = threading.Lock()   # the drain thread adds, Elmer's pulse thread takes
+        self._river_fired_held = []      # fired-node vectors read off the conduit, in the order read, not yet taken
+        self._river_fired_nodes = 0      # fired nodes named by the entries read
+        self._river_embeddings_held_total = 0  # vectors read off the conduit in total
+        self._river_embeddings_taken = 0 # of those, handed over by take_fired_embeddings()
+        self._river_embeddings_missing = 0     # fired nodes whose vector was nil or unusable (WARN)
+        self._river_entries_undecoded = 0      # entries whose payload could not be unpacked (WARN)
+        self._river_entries_without_field = 0  # entries with fired nodes and no fired_node_embeddings field (WARN)
         self._deposit_warned = False
 
     def set_body_lock(self, lock) -> None:
@@ -1115,10 +1138,13 @@ class ProtoUniBrainSocket(ElmerSocket):
             newest = None
             topo_count = 0
             other = 0
+            fired_vectors = []                               # this read's vectors, every entry, in the order read
+            tally = {"fired": 0, "missing": 0, "undecoded": 0, "without_field": 0}
             for entry in ng_tract.TractReader(data):
                 if getattr(entry, "entry_type", None) == ng_tract.ENTRY_TOPOLOGY:
                     newest = entry
                     topo_count += 1
+                    self._unpack_fired_embeddings(entry, fired_vectors, tally)
                 else:
                     other += 1
             if other:
@@ -1128,6 +1154,20 @@ class ProtoUniBrainSocket(ElmerSocket):
             # Advance the cursor to the end of what was read (at most once, as before: before the encoder runs)
             if not self._write_conduit_cursor(cursor_path, file_size, topo_count):
                 return None                                  # the same entries are read again next cycle
+            # Only now (the cursor is written): a cycle that is read again never counts or hands over twice.
+            self._river_fired_nodes += tally["fired"]
+            if tally["undecoded"] or tally["missing"]:
+                self._river_entries_undecoded += tally["undecoded"]
+                self._river_entries_without_field += tally["without_field"]
+                self._river_embeddings_missing += tally["missing"]
+                logger.warning("Mind conduit: this read had %d entries that could not be unpacked and %d fired nodes "
+                               "without a usable vector (%d entries had no fired_node_embeddings field); so far %d "
+                               "entries not unpacked, %d vectors missing", tally["undecoded"], tally["missing"],
+                               tally["without_field"], self._river_entries_undecoded, self._river_embeddings_missing)
+            if fired_vectors:
+                with self._river_fired_lock:
+                    self._river_fired_held.extend(fired_vectors)
+                    self._river_embeddings_held_total += len(fired_vectors)
             if file_size >= _CONDUIT_EMPTY_BYTES:
                 self._empty_read_conduit(tract_path, cursor_path, file_size, st.st_ino)
 
@@ -1141,6 +1181,65 @@ class ProtoUniBrainSocket(ElmerSocket):
         except Exception as exc:
             logger.error("River read failed: %s", exc)
             return None
+
+    @staticmethod
+    def _unpack_fired_embeddings(entry, into: list, tally: Dict[str, int]) -> None:
+        """Append to `into` the vector of every fired node of one conduit entry, in the entry's own firing order.
+
+        The entry's eighth field (fired_node_embeddings) is a list aligned to fired_node_ids: raw little-endian
+        float32 bytes, or nil where the mind had no vector. Nothing is capped, sorted or skipped by content; a nil
+        or unusable vector is counted in `tally` (fired, missing, undecoded, without_field), never replaced by a
+        made-up one. The caller adds the tally to the socket's counts once the cursor is written.
+        """
+        try:
+            import msgpack
+            step = msgpack.unpackb(bytes(entry.raw()), raw=False)
+            fired = step.get("fired_node_ids") or []
+            vectors = step.get("fired_node_embeddings")
+        except Exception:
+            tally["undecoded"] += 1
+            return
+        tally["fired"] += len(fired)
+        if vectors is None:
+            if fired:
+                tally["without_field"] += 1
+                tally["missing"] += len(fired)
+            return
+        missing = max(0, len(fired) - len(vectors))
+        for raw in vectors:
+            vec = None
+            if isinstance(raw, (bytes, bytearray, memoryview)) and len(raw) and len(raw) % 4 == 0:
+                vec = np.frombuffer(bytes(raw), dtype="<f4").astype(np.float32)
+            if vec is None or not vec.size:
+                missing += 1
+                continue
+            into.append(vec)
+        tally["missing"] += missing
+
+    def take_fired_embeddings(self) -> list:
+        """Hand over, once, every fired-node vector read off the conduit since the last take, in the order read.
+
+        Returns River events of the shape Elmer's intake already takes: [{'embedding': float32 vector}, ...]. An
+        event carries no target and no success: the entry has neither, so the intake's own defaults hold.
+        """
+        with self._river_fired_lock:
+            held, self._river_fired_held = self._river_fired_held, []
+            self._river_embeddings_taken += len(held)
+        return [{"embedding": vec} for vec in held]
+
+    def conduit_status(self) -> Dict[str, Any]:
+        """Counts of what this body took off the mind's conduit (numbers only)."""
+        with self._river_fired_lock:
+            held = len(self._river_fired_held)
+        return {
+            "reads": self._river_reads, "entries_taken": self._river_entries,
+            "entries_not_given_to_encoder": self._river_passed, "emptied": self._river_emptied,
+            "fired_nodes": self._river_fired_nodes, "embeddings_read": self._river_embeddings_held_total,
+            "embeddings_taken": self._river_embeddings_taken, "embeddings_held": held,
+            "embeddings_missing": self._river_embeddings_missing,
+            "entries_undecoded": self._river_entries_undecoded,
+            "entries_without_embeddings_field": self._river_entries_without_field,
+        }
 
     @staticmethod
     def _read_conduit_cursor(cursor_path: str) -> int:
