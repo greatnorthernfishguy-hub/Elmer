@@ -251,13 +251,13 @@ def test_what_cannot_be_deposited_is_named(rig, caplog):
     write(1, [_far(1), None, _far(2)])
     write(2, [_far(3), _far(4)], with_field=False)              # an entry of the older shape
     write(3, [_far(5), _far(6), _far(7)], ids=2)                # one vector more than fired nodes
-    write(4, [_far(8), np.full(DIM, np.nan), np.ones(5)])       # not finite; not the substrate's length: it waits for its tries
+    write(4, [_far(8), np.full(DIM, np.nan), np.ones(5)])       # not finite; not the substrate's length: passed, said at ERROR
     with caplog.at_level(logging.WARNING, logger=elmer_hook.logger.name):
         hook._pulse_cycle()
     st = hook._conduit_status()
     assert len(calls) == 2 + 0 + 2 + 1
     assert (st["vectors_missing"], st["entries_of_the_older_shape"], st["vectors_beyond_the_ids"], st["vectors_unusable"]) == (3, 1, 1, 2)
-    for text in ("without a vector", "older shape", "no fired node the entry names", "not finite numbers"):
+    for text in ("without a vector", "older shape", "no fired node the entry names", "2 vectors failed the check before the intake"):
         assert text in caplog.text
 
 
