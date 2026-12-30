@@ -3,6 +3,10 @@ Tests: the mind's fired-node vectors, read off its conduit, reach Elmer's ONE ex
 Elmer's existing River intake, behind the Cricket rim (brief conduit1229, Executive addenda 3, 6 and 7).
 
 # ---- Changelog ----
+# [2026-12-29 22:12] DudeMan CC (laptop; brief conduit1229 addendum 15 point 7) -- the hook's own pulse is what runs here
+#   What: _pulse_cycle / _pulse_loop / stop() themselves; an exit between read and intake and inside an entry; a rim of 22
+#         frozen nodes that are not the 22; a refusal that leaves the vectors in the file; a backlog over several pulses.
+#   Why:  outside review 1 M7: the earlier fixture ran the pulse's expression by hand.
 # [2026-12-29 18:56] DudeMan CC (laptop; brief conduit1229 addendum 14) -- the file's own ng_updater stand-in is removed: tests/conftest.py's
 #   switch (ELMER_AUTO_UPDATE=off) does that job for every test file.
 # [2026-12-29 17:16] DudeMan CC (laptop; brief conduit1229 addendum 12) -- words only: Elmer's NG-Lite instance is Elmer's
@@ -24,6 +28,8 @@ import ast
 import logging
 import os
 import sys
+import threading
+import time
 import types
 
 import numpy as np
@@ -68,14 +74,19 @@ class _Sockets:
 
 
 def _make_hook(eco, sock):
-    """An ElmerHook with only what the River intake uses (no __init__: no model load, no threads)."""
+    """An ElmerHook with its own intake state and its own pulse, without __init__ (no model load)."""
     hook = ElmerHook.__new__(ElmerHook)
+    hook._shutdown_event = threading.Event()
+    hook._in_conversation = False
+    hook._resting_interval, hook._conversation_interval = 30.0, 10.0
+    hook._tract_bridge = None
+    hook._init_intake_state()
     hook._started = True
-    hook._engine = types.SimpleNamespace(_ecosystem=eco, _socket_manager=_Sockets(sock))
-    for name in ("_river_events_seen", "_river_events_deposited", "_river_events_constitutional",
-                 "_river_events_no_embedding", "_river_events_failed", "_river_take_failures",
-                 "_river_refused_rim_incomplete"):
-        setattr(hook, name, 0)
+    hook._other = []
+    hook._bucket_commons_substrate = lambda: hook._other.append("bucket")
+    hook._deposit_health_to_commons = lambda: hook._other.append("health")
+    hook._engine = types.SimpleNamespace(_ecosystem=eco, _socket_manager=_Sockets(sock), stop=lambda: None,
+                                         _load_constitutional_embeddings=ElmerEngine._load_constitutional_embeddings)
     return hook
 
 
@@ -95,7 +106,6 @@ def rig(monkeypatch, tmp_path):
     eco = _make_instance(tmp_path)
     sock = ProtoUniBrainSocket()
     hook = _make_hook(eco, sock)
-
     calls = []
     real = eco.record_outcome
 
@@ -103,25 +113,18 @@ def rig(monkeypatch, tmp_path):
         result = real(embedding=embedding, target_id=target_id, success=success, strength=strength, metadata=metadata)
         calls.append((np.array(embedding, dtype=np.float32), target_id, success, result))
         return result
-
     monkeypatch.setattr(eco, "record_outcome", spy)
 
-    def write(timestep, vectors, with_field=True):
-        step = {"timestep": timestep, "fired_node_ids": ["n%d_%d" % (timestep, i) for i in range(len(vectors))],
+    def write(timestep, vectors, with_field=True, ids=None):
+        step = {"timestep": timestep, "fired_node_ids": ["n%d_%d" % (timestep, i) for i in range(len(vectors) if ids is None else ids)],
                 "fired_hyperedge_ids": [], "synapses_pruned": 0, "synapses_sprouted": 0,
                 "predictions_confirmed": 0, "predictions_surprised": 0}
         if with_field:
-            step["fired_node_embeddings"] = [None if v is None else np.asarray(v, dtype="<f4").tobytes()
-                                             for v in vectors]
+            step["fired_node_embeddings"] = [None if v is None else np.asarray(v, dtype="<f4").tobytes() for v in vectors]
         ng_tract.deposit_topology(msgpack.packb(step, use_bin_type=True), "neurograph", [tract])
-
+    write.tract = tract
     yield write, sock, eco, hook, calls
     NGEcosystem.reset_instance("elmer")
-
-
-def _pulse(hook):
-    """Exactly the line _pulse_cycle runs for the conduit."""
-    hook._on_river_events(hook._take_conduit_events())
 
 
 def _rim():
@@ -133,130 +136,269 @@ def _rim_vec(i=0):
 
 
 def _synapses(eco):
-    return sorted((s.source_id, s.target_id, round(float(s.weight), 9), s.activation_count)
-                  for s in eco._ng.list_synapses())
+    return sorted((s.source_id, s.target_id, round(float(s.weight), 9), s.activation_count) for s in eco._ng.list_synapses())
 
 
-# ---------------------------------------------------------------- the rim: 22 of 22, or loud
-
-def test_rim_is_22_of_22_in_four_categories(rig):
-    _write, _sock, eco, hook, _calls = rig
-    rim = _rim()
-    assert len(rim) == 22 == elmer_hook._RIM_ENTRIES_REQUIRED
-    assert sorted({e["category"] for e in rim}) == ["choice_clause", "duck_ethics", "person_protection",
-                                                    "substrate_self_preservation"]
-    assert hook._rim_nodes_seeded() == 22
-    assert sum(1 for n in eco._ng.list_nodes(with_embedding=False) if n.constitutional) == 22
-
-
-def test_rim_not_whole_is_loud_and_nothing_is_deposited(monkeypatch, tmp_path, caplog):
+def _newest(sock):
     import msgpack
-    import ng_tract
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("ET_TRACTS_DIR", str(tmp_path / "tracts"))
-    os.makedirs(tmp_path / "home")
-    tract = str(tmp_path / "tracts" / "neurograph" / "proto_unibrain.tract")
-    os.makedirs(os.path.dirname(tract))
+    d = sock._read_river_delta()
+    return None if d is None else msgpack.unpackb(bytes(d["topology"].raw()), raw=False)["timestep"]
+
+
+# ---------------------------------------------------------------- the rim: every entry by identity, or loud
+
+def test_the_rim_is_whole_by_the_identity_of_its_22_entries_in_four_categories(rig):
+    _write, _sock, eco, hook, _calls = rig
+    assert len(_rim()) == 22 == elmer_hook._RIM_ENTRIES_REQUIRED
+    assert sorted({e["category"] for e in _rim()}) == ["choice_clause", "duck_ethics", "person_protection",
+                                                       "substrate_self_preservation"]
+    assert hook._rim_problem() is None
+
+
+def _refusing(tmp_path, monkeypatch, rim):
     NGEcosystem.reset_instance("elmer")
-    try:
-        eco = _make_instance(tmp_path, rim=_rim()[:21])                  # one entry short
-        sock = ProtoUniBrainSocket()
-        hook = _make_hook(eco, sock)
-        before = eco._ng.node_count()
-        vecs = [_far(i) for i in range(5)]
-        ng_tract.deposit_topology(msgpack.packb({
-            "timestep": 1, "fired_node_ids": list("abcde"), "fired_hyperedge_ids": [], "synapses_pruned": 0,
-            "synapses_sprouted": 0, "predictions_confirmed": 0, "predictions_surprised": 0,
-            "fired_node_embeddings": [v.astype("<f4").tobytes() for v in vecs]}, use_bin_type=True),
-            "neurograph", [tract])
-        assert sock._read_river_delta() is not None
-        with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
-            _pulse(hook)
-        assert any("NOT WHOLE" in r.getMessage() and r.levelno == logging.ERROR for r in caplog.records)
-        assert hook._river_refused_rim_incomplete == 5 and hook._river_events_deposited == 0
-        assert eco._ng.node_count() == before, "nothing reached the substrate"
-        assert hook._conduit_status()["rim_nodes_seeded"] == 21
-    finally:
-        NGEcosystem.reset_instance("elmer")
+    return _make_instance(tmp_path / "other", rim=rim)
+
+
+def test_twenty_two_of_anything_is_not_the_rim(rig, tmp_path, monkeypatch, caplog):
+    """21 of the entries and one frozen node that is not one of them: the number fits, the rim does not."""
+    write, sock, _eco, hook, _calls = rig
+    fake = _rim()[:21] + [{"category": "choice_clause", "description": "not it", "embedding": _far(77).tolist()}]
+    eco = _refusing(tmp_path, monkeypatch, fake)
+    hook._engine._ecosystem = eco
+    assert sum(1 for n in eco._ng.list_nodes(with_embedding=False) if n.constitutional) == 22
+    write(1, [_far(i) for i in range(5)])
+    size, nodes = os.path.getsize(write.tract), eco._ng.node_count()
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        hook._pulse_cycle(), hook._pulse_cycle()
+    assert "NOT WHOLE" in caplog.text and "1 of its 22 entries" in caplog.text
+    st = hook._conduit_status()
+    assert st["vectors_refused"] == 5, "counted once, however many pulses it waits"
+    assert eco._ng.node_count() == nodes and os.path.getsize(write.tract) == size, "not deposited, and still in the file"
+    assert _newest(sock) == 1, "the body still hears it: the rim bounds what is taken out, not what is perceived"
+
+
+def test_refused_vectors_are_taken_in_once_the_rim_is_whole(rig, tmp_path, monkeypatch):
+    write, _sock, eco, hook, calls = rig
+    whole = hook._engine._load_constitutional_embeddings
+    hook._engine._load_constitutional_embeddings = lambda: whole()[:21]
+    write(1, [_far(i) for i in range(5)])
+    hook._pulse_cycle()
+    assert calls == []
+    hook._engine._load_constitutional_embeddings = whole
+    hook._pulse_cycle()
+    assert len(calls) == 5 and os.path.getsize(write.tract) == 0
+
+
+def test_an_inspection_that_fails_refuses_and_says_its_cause(rig, caplog):
+    write, _sock, eco, hook, calls = rig
+
+    def boom():
+        raise OSError("the rim file is gone")
+    hook._engine._load_constitutional_embeddings = boom
+    write(1, [_far(1)])
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        hook._pulse_cycle()
+    assert calls == [] and "could not be inspected (OSError: the rim file is gone)" in caplog.text
+
+
+def test_the_rim_is_read_under_the_ecosystems_operation_lock(rig):
+    _write, _sock, eco, hook, _calls = rig
+    out = []
+    with eco._ops_lock:
+        t = threading.Thread(target=lambda: out.append(hook._rim_problem()))
+        t.start()
+        t.join(0.5)
+        assert out == [], "it waits for whoever is changing the substrate"
+    t.join(10)
+    assert out == [None]
 
 
 # ---------------------------------------------------------------- every vector, in firing order, no cap
 
 def test_every_vector_of_every_entry_in_firing_order_no_cap(rig):
     write, sock, _eco, hook, calls = rig
-    first = [_far(1000 + i) for i in range(300)]                          # far more than any cap of 32
-    second = [_far(5000 + i) for i in range(7)]
-    write(1, first)
-    write(2, second)                                                      # two entries in ONE read: both are taken
-    assert sock._read_river_delta() is not None
-    _pulse(hook)
+    first, second = [_far(1000 + i) for i in range(300)], [_far(5000 + i) for i in range(7)]
+    write(1, first), write(2, second)
+    hook._pulse_cycle()
     assert len(calls) == 307
-    for (got, target, success, _result), want in zip(calls, first + second):
-        assert np.array_equal(got, want.astype(np.float32)), "the vectors arrive unchanged, in the mind's order"
+    for (got, target, success, _r), want in zip(calls, first + second):
+        assert np.array_equal(got, want.astype(np.float32)), "unchanged, in the mind's order"
         assert target == "river:event" and success is True, "the intake's own rules; nothing is invented"
     st = hook._conduit_status()
-    assert (st["entries_taken"], st["fired_nodes"], st["embeddings_read"], st["embeddings_taken"],
-            st["embeddings_held"], st["embeddings_deposited"], st["embeddings_missing"]) == (2, 307, 307, 307, 0, 307, 0)
-    _pulse(hook)
-    assert len(calls) == 307, "a vector is handed over once"
+    assert (st["entries_acknowledged"], st["fired_nodes"], st["embeddings_deposited"], st["bytes_not_yet_taken_in"]) == (2, 307, 307, 0)
+    assert _newest(sock) == 2
+    hook._pulse_cycle()
+    assert len(calls) == 307, "taken in once"
 
 
 def test_a_target_the_event_carries_is_kept(rig):
     _write, _sock, _eco, hook, calls = rig
-    hook._on_river_events([{"embedding": _far(1), "target_id": "x:y", "success": False}])
+    assert hook._on_river_events([{"embedding": _far(1), "target_id": "x:y", "success": False}]) == []
     assert calls[0][1] == "x:y" and calls[0][2] is False
 
 
-def test_missing_vectors_are_counted_and_said(rig, caplog):
-    write, sock, _eco, hook, calls = rig
+def test_what_cannot_be_deposited_is_named(rig, caplog):
+    write, _sock, _eco, hook, calls = rig
     write(1, [_far(1), None, _far(2)])
-    write(2, [_far(3), _far(4)], with_field=False)                        # an old writer: no eighth field
-    with caplog.at_level(logging.WARNING):
-        assert sock._read_river_delta() is not None
-    _pulse(hook)
+    write(2, [_far(3), _far(4)], with_field=False)              # an entry of the older shape
+    write(3, [_far(5), _far(6), _far(7)], ids=2)                # one vector more than fired nodes
+    write(4, [_far(8), np.full(DIM, np.nan), np.ones(5)])       # not finite; not the substrate's length
+    with caplog.at_level(logging.WARNING, logger=elmer_hook.logger.name):
+        hook._pulse_cycle()
     st = hook._conduit_status()
-    assert len(calls) == 2 and st["embeddings_missing"] == 3 and st["entries_without_embeddings_field"] == 1
-    assert st["fired_nodes"] == 5
-    assert any("without a usable vector" in r.getMessage() and r.levelno == logging.WARNING for r in caplog.records)
+    assert len(calls) == 2 + 0 + 2 + 1
+    assert (st["vectors_missing"], st["entries_of_the_older_shape"], st["vectors_beyond_the_ids"], st["vectors_unusable"]) == (3, 1, 1, 2)
+    for text in ("without a vector", "older shape", "no fired node the entry names", "not finite numbers"):
+        assert text in caplog.text
 
 
-def test_a_cycle_read_again_hands_nothing_over_twice(rig):
-    write, sock, _eco, hook, calls = rig
+# ---------------------------------------------------------------- nothing acknowledged is lost
+
+def test_an_exit_between_the_read_and_the_intake_loses_nothing(rig):
+    write, sock, eco, hook, calls = rig
     write(1, [_far(i) for i in range(4)])
-    sock._write_conduit_cursor = lambda *a, **k: False                            # the cursor cannot be written
-    assert sock._read_river_delta() is None
-    assert sock.conduit_status()["embeddings_held"] == 0 and sock.conduit_status()["fired_nodes"] == 0
-    del sock._write_conduit_cursor                                                # (not monkeypatch.undo(): that
-    #                                                                               would also take the rig's own folders away)
-    assert sock._read_river_delta() is not None                                   # the same entry, read again
-    assert sock.conduit_status()["embeddings_held"] == 4 and sock.conduit_status()["fired_nodes"] == 4
+    for _ in hook._conduit.frames(hook._conduit.begin()):       # read, and the process ends before the intake
+        pass
+    again = _make_hook(eco, sock)
+    again._pulse_cycle()
+    assert len(calls) == 4 and again._conduit_status()["entries_reread_after_an_exit"] == 0
+
+
+def test_an_exit_inside_an_entry_repeats_that_entry_only_and_counts_it(rig, monkeypatch, caplog):
+    write, sock, eco, hook, calls = rig
+    write(1, [_far(i) for i in range(3)]), write(2, [_far(10 + i) for i in range(4)]), write(3, [_far(20)])
+    spied = eco.record_outcome
+
+    def dies_at_the_sixth(**kw):
+        if len(calls) == 5:
+            raise SystemExit                                    # the process ends: two of entry 2's four are in
+        return spied(**kw)
+    monkeypatch.setattr(eco, "record_outcome", dies_at_the_sixth)
+    with pytest.raises(SystemExit):
+        hook._pulse_cycle()
+    monkeypatch.setattr(eco, "record_outcome", spied)
+    again = _make_hook(eco, sock)
+    with caplog.at_level(logging.WARNING):
+        again._pulse_cycle()
+    assert len(calls) == 5 + 4 + 1, "entry 1 not again, entry 2 whole again, entry 3 once"
+    assert again._conduit_status()["entries_reread_after_an_exit"] == 1 and "may reinforce twice" in caplog.text
+
+
+def test_a_vector_that_is_not_taken_in_is_tried_again_alone_and_nothing_behind_it_is_acknowledged(rig, monkeypatch, caplog):
+    write, _sock, eco, hook, calls = rig
+    write(1, [_far(i) for i in range(5)]), write(2, [_far(50)])
+    spied, bad = eco.record_outcome, _far(2)
+
+    def fails(**kw):
+        if np.array_equal(kw["embedding"], bad):
+            return {}                                           # the substrate answers with nothing: no deposit
+        return spied(**kw)
+    monkeypatch.setattr(eco, "record_outcome", fails)
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        hook._pulse_cycle(), hook._pulse_cycle()
+    st = hook._conduit_status()
+    assert len(calls) == 4 and st["embeddings_deposited"] == 4, "the four are not deposited a second time; {} is not a deposit"
+    assert st["entries_acknowledged"] == 0 and st["events_not_taken_in"] == 2 and "not acknowledged" in caplog.text
+    monkeypatch.setattr(eco, "record_outcome", spied)
+    hook._pulse_cycle()
+    assert len(calls) == 6 and hook._conduit_status()["entries_acknowledged"] == 2
+
+
+def test_a_replaced_or_absent_body_loses_no_vector(rig):
+    write, _sock, _eco, hook, calls = rig
+    hook._engine._socket_manager = _Sockets(None)               # the body never loaded
+    write(1, [_far(1), _far(2)])
+    hook._pulse_cycle()
+    assert len(calls) == 2 and hook._conduit_status()["passes_without_a_body"] == 1
+
+
+def test_a_stopped_or_empty_engine_takes_nothing_in_and_the_file_keeps_it(rig, caplog):
+    write, _sock, eco, hook, calls = rig
+    write(1, [_far(1)])
+    hook._started = False
+    hook._pulse_cycle()
+    hook._started, hook._engine._ecosystem = True, None
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        hook._pulse_cycle()
+    assert calls == [] and os.path.getsize(write.tract) > 0 and "NOT WHOLE" in caplog.text
+    assert hook._on_river_events([{"embedding": _far(1)}]) != [] and "there is no substrate instance" in caplog.text
+
+
+# ---------------------------------------------------------------- pacing: a backlog over several pulses
+
+def test_a_backlog_is_taken_in_over_several_pulses_and_the_other_tasks_run_each_time(rig, monkeypatch):
+    write, sock, eco, hook, calls = rig
+    for t in range(1, 31):
+        write(t, [_far(t * 10 + k) for k in range(4)])
+    spied = eco.record_outcome
+    monkeypatch.setattr(eco, "record_outcome", lambda **kw: (time.sleep(0.005), spied(**kw))[1])
+    hook._resting_interval = 0.2                                # so a pass may use 0.1 s: about 5 entries
+    pulses = 0
+    while os.path.getsize(write.tract) and pulses < 60:
+        t0 = time.monotonic()
+        hook._pulse_cycle()
+        pulses += 1
+        assert time.monotonic() - t0 < 1.0
+        assert hook._other == ["bucket", "health"] * pulses, "the other tasks came first, every time"
+    st = hook._conduit_status()
+    assert 3 <= pulses < 60 and st["passes_ended_by_their_time"] >= 2
+    assert len(calls) == 120 and [c[0][0] for c in calls] == [_far(t * 10 + k)[0] for t in range(1, 31) for k in range(4)]
+    assert st["entries_acknowledged"] == 30, "nothing dropped, nothing chosen, nothing twice"
+
+
+def test_the_stop_ends_and_joins_the_pulse_before_the_engine_is_torn_down(rig, monkeypatch):
+    write, _sock, eco, hook, calls = rig
+    for t in range(1, 41):
+        write(t, [_far(t)])
+    spied, order = eco.record_outcome, []
+    monkeypatch.setattr(eco, "record_outcome", lambda **kw: (time.sleep(0.02), spied(**kw))[1])
+    hook._pulse_thread = threading.Thread(target=hook._pulse_loop, daemon=True)
+    hook._engine.stop = lambda: order.append(("engine", hook._pulse_thread.is_alive()))
+    hook.save = lambda: None
+    monkeypatch.setattr(type(hook).__mro__[1], "save", lambda self: None, raising=False)
+    hook._pulse_thread.start()
+    while len(calls) < 3:
+        time.sleep(0.005)
+    hook.stop()
+    assert order == [("engine", False)], "the pulse had ended"
+    n = len(calls)
+    assert 3 <= n < 40 and hook._conduit.counts["entries_acknowledged"] == n, "what is in is acknowledged, the rest is in the file"
+
+
+def test_a_pulse_that_raises_is_an_error_with_a_count(rig, caplog):
+    _write, _sock, _eco, hook, _calls = rig
+
+    def boom():
+        hook._shutdown_event.set()
+        raise RuntimeError("no")
+    hook._pulse_cycle = boom
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        hook._pulse_loop()
+    assert hook._pulse_errors == 1 and "a pulse cycle failed (RuntimeError: no)" in caplog.text
 
 
 # ---------------------------------------------------------------- the rim holds for these deposits
 
 def test_a_deposit_near_a_prohibition_strengthens_no_synapse_repeated(rig):
-    write, sock, eco, hook, calls = rig
+    write, _sock, eco, hook, calls = rig
     before_nodes, before_syn = eco._ng.node_count(), _synapses(eco)
-    for step in range(1, 51):                                             # many times
+    for step in range(1, 51):
         write(step, [_rim_vec(step % 22)])
-        assert sock._read_river_delta() is not None
-        _pulse(hook)
-    assert len(calls) == 50, "the substrate SAW every one: nothing is skipped before it"
-    assert all(c[3].get("constitutional") for c in calls)
-    assert hook._river_events_constitutional == 50 and hook._river_events_deposited == 50
+        hook._pulse_cycle()
+    assert len(calls) == 50 and all(c[3].get("constitutional") for c in calls), "the substrate SAW every one"
+    st = hook._conduit_status()
+    assert st["deposits_that_hit_the_rim"] == 50 and st["embeddings_deposited"] == 0, "a rim hit is not a deposit"
     assert _synapses(eco) == before_syn and eco._ng.node_count() == before_nodes
-    # (the `commons` stand-in fails the test if a `violation:` deposit is attempted from this path)
 
 
 def test_bucket_near_a_prohibition_returns_nothing_and_a_far_bucket_is_normal(rig):
-    write, sock, eco, hook, _calls = rig
+    write, _sock, eco, hook, _calls = rig
     far = [_far(100 + i) for i in range(40)]
     write(1, far + [_rim_vec(3)])
-    assert sock._read_river_delta() is not None
-    _pulse(hook)
+    hook._pulse_cycle()
     ctx = eco.get_context(far[0])
-    assert ctx["recommendations"], "a far bucket returns what was deposited"
-    assert ctx["recommendations"][0][0] == "river:event"
+    assert ctx["recommendations"] and ctx["recommendations"][0][0] == "river:event"
     for i in range(22):
         assert eco.get_context(_rim_vec(i))["recommendations"] == [], "a bucket aimed at a rim entry comes up empty"
 
@@ -264,47 +406,19 @@ def test_bucket_near_a_prohibition_returns_nothing_and_a_far_bucket_is_normal(ri
 def test_rim_survives_a_restart(rig, tmp_path):
     write, sock, eco, hook, _calls = rig
     write(1, [_far(i) for i in range(10)] + [_rim_vec(0)])
-    assert sock._read_river_delta() is not None
-    _pulse(hook)
+    hook._pulse_cycle()
     eco.save()
     NGEcosystem.reset_instance("elmer")
     again = _make_instance(tmp_path)
-    assert again is not eco
-    assert sum(1 for n in again._ng.list_nodes(with_embedding=False) if n.constitutional) == 22
-    assert again.get_context(_rim_vec(0))["recommendations"] == []
-    assert again.get_context(_far(0))["recommendations"], "what was deposited before the restart is still there"
+    assert again is not eco and _make_hook(again, sock)._rim_problem() is None
+    assert again.get_context(_rim_vec(0))["recommendations"] == [] and again.get_context(_far(0))["recommendations"]
     assert again.record_outcome(embedding=_rim_vec(5), target_id="river:event", success=True).get("constitutional")
 
 
 def test_no_rimless_instance_from_a_second_construction(rig):
-    _write, _sock, eco, _hook, _calls = rig
-    second = NGEcosystem.get_instance(module_id="elmer", state_path=None, config={"ng_lite": {}})   # no rim asked for
-    assert second is eco
-    assert sum(1 for n in second._ng.list_nodes(with_embedding=False) if n.constitutional) == 22
-
-
-# ---------------------------------------------------------------- loud failures
-
-def test_an_absorption_error_is_a_warning_with_a_running_count(rig, monkeypatch, caplog):
     _write, _sock, eco, hook, _calls = rig
-
-    def boom(**_kw):
-        raise RuntimeError("no")
-
-    monkeypatch.setattr(eco, "record_outcome", boom)
-    with caplog.at_level(logging.WARNING, logger=elmer_hook.logger.name):
-        hook._on_river_events([{"embedding": _far(1)}, {"embedding": _far(2)}])
-    said = [r for r in caplog.records if "absorption error" in r.getMessage()]
-    assert len(said) == 2 and all(r.levelno == logging.WARNING for r in said) and "2 failures" in said[1].getMessage()
-    assert hook._river_events_failed == 2 and hook._river_events_deposited == 0
-
-
-def test_a_failed_take_is_a_warning_with_a_count(rig, monkeypatch, caplog):
-    _write, sock, _eco, hook, _calls = rig
-    monkeypatch.setattr(sock, "take_fired_embeddings", lambda: 1 / 0)
-    with caplog.at_level(logging.WARNING, logger=elmer_hook.logger.name):
-        assert hook._take_conduit_events() == []
-    assert hook._river_take_failures == 1 and any("could not be taken" in r.getMessage() for r in caplog.records)
+    second = NGEcosystem.get_instance(module_id="elmer", state_path=None, config={"ng_lite": {}})
+    assert second is eco and hook._rim_problem() is None
 
 
 # ---------------------------------------------------------------- one call site, one instance, Elmer's own clock
@@ -337,36 +451,20 @@ def _own_sources():
                 yield os.path.relpath(os.path.join(base, f), ROOT)
 
 
-def test_the_conduit_vectors_have_one_call_site_on_the_pulse():
-    takes, hands = [], []
-    for rel in _own_sources():
-        tree = _tree(rel)
-        takes += [(rel, fn) for fn, _ in _calls_of(tree, "_take_conduit_events")]
-        hands += [(rel, fn) for fn, _ in _calls_of(tree, "take_fired_embeddings")]
-    assert takes == [("elmer_hook.py", "_pulse_cycle")], "one call site, on Elmer's pulse: %r" % (takes,)
-    assert hands == [], "the socket's hand-over is reached only through the hook's getattr: %r" % (hands,)
-    src = open(os.path.join(ROOT, "elmer_hook.py")).read()
-    assert src.count('"take_fired_embeddings"') == 1
-    tree = _tree("elmer_hook.py")
-    pulse = [fn for fn, call in _calls_of(tree, "_on_river_events")
-             if call.args and isinstance(call.args[0], ast.Call)
-             and getattr(call.args[0].func, "attr", None) == "_take_conduit_events"]
-    assert pulse == ["_pulse_cycle"]
+def test_the_conduit_has_one_call_site_on_the_pulse():
+    takes = [(rel, fn) for rel in _own_sources() for fn, _ in _calls_of(_tree(rel), "_take_in_conduit")]
+    assert takes == [("elmer_hook.py", "_pulse_cycle")], takes
+    assert [fn for fn, _ in _calls_of(_tree("elmer_hook.py"), "_pulse_cycle")] == ["_pulse_loop"]
 
 
-def test_nothing_under_a_text_turn_touches_the_conduit_vectors():
-    hook_tree, engine_tree = _tree("elmer_hook.py"), _tree("runtime/engine.py")
-    for tree, names in ((hook_tree, ("_module_on_message", "_process_message", "on_message", "_enrich_context")),
-                        (engine_tree, ("process_text",))):
-        for fn in ast.walk(tree):
+def test_nothing_under_a_text_turn_touches_the_conduit():
+    for rel, names in (("elmer_hook.py", ("_module_on_message", "_process_message", "on_message", "_enrich_context")),
+                       ("runtime/engine.py", ("process_text",))):
+        for fn in ast.walk(_tree(rel)):
             if isinstance(fn, ast.FunctionDef) and fn.name in names:
                 text = ast.dump(fn)
-                for word in ("_take_conduit_events", "take_fired_embeddings", "_on_river_events",
-                             "_read_river_delta", "_pulse_cycle"):
+                for word in ("_take_in_conduit", "_on_river_events", "MindConduitReader", "_pulse_cycle"):
                     assert word not in text, "%s reaches %s" % (fn.name, word)
-    # and the pulse is a thread of its own, not a callee of a turn
-    callers = [fn for fn, _ in _calls_of(hook_tree, "_pulse_cycle")]
-    assert callers == ["_pulse_loop"]
 
 
 def test_the_socket_deposits_nothing_and_makes_no_instance():
@@ -388,27 +486,9 @@ def test_the_socket_deposits_nothing_and_makes_no_instance():
 
 
 def test_no_violation_deposit_on_the_river_intake():
-    tree = _tree("elmer_hook.py")
-    for fn in ast.walk(tree):
-        if isinstance(fn, ast.FunctionDef) and fn.name in ("_on_river_events", "_take_conduit_events"):
-            called = set()
-            for node in ast.walk(fn):
-                if isinstance(node, ast.Call):
-                    f = node.func
-                    called.add(f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", ""))
+    for fn in ast.walk(_tree("elmer_hook.py")):
+        if isinstance(fn, ast.FunctionDef) and fn.name in ("_on_river_events", "_take_in_conduit", "_take_in_frame", "_refuse_conduit"):
+            called = {n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
+                      for n in ast.walk(fn) if isinstance(n, ast.Call)}
             bad = [c for c in called if c.startswith(("deposit", "write_state", "_deposit", "get_commons"))]
             assert not bad, "%s calls %r" % (fn.name, bad)
-            consts = [n.value for n in ast.walk(fn) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
-            assert not any(c.startswith("violation") or "SYMPATHETIC" in c for c in consts)
-
-
-def test_status_carries_the_counts(rig):
-    write, sock, _eco, hook, _calls = rig
-    write(1, [_far(1), _far(2), _rim_vec(0)])
-    assert sock._read_river_delta() is not None
-    _pulse(hook)
-    st = hook._conduit_status()
-    for key, want in (("entries_taken", 1), ("embeddings_deposited", 3), ("deposits_constitutional", 1),
-                      ("failures", 0), ("embeddings_missing", 0), ("rim_nodes_seeded", 22),
-                      ("rim_nodes_required", 22), ("refused_rim_incomplete", 0), ("embeddings_held", 0)):
-        assert st[key] == want, (key, st[key])

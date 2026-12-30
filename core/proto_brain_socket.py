@@ -9,6 +9,11 @@ Runs alongside the frozen BrainSocket. The frozen one is the stable
 reference. This one is alive and learning.
 
 # ---- Changelog ----
+# [2026-12-29 22:10] DudeMan CC (laptop; brief conduit1229 addendum 15 point 2) -- the reader leaves this socket
+#   What: _read_river_delta() returns the newest entry the intake offered (offer_entry()). The file, the cursor, the
+#         emptying and the held list of vectors are gone from here (core/mind_conduit.py, elmer_hook._take_in_conduit).
+#   Why:  outside review 1 H3: this socket acknowledged vectors it kept only in memory; a replaced or absent body lost them.
+#   How:  one slot, one short lock. The encoder still gets the wheel's own entry object, whole.
 # [2026-12-29 17:16] DudeMan CC (laptop; brief conduit1229 addendum 12) -- words only: Elmer's NG-Lite instance is Elmer's
 #   SUBSTRATE (the deposit goes in and it works it); the BUCKET is the scoop taken out (get_context).
 # [2026-12-29 17:01] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 addendum 9 point 3) -- the Python
@@ -265,10 +270,6 @@ _WEIGHT_STATS_LOG_PATH = os.path.expanduser("~/.elmer/weight_stats.jsonl")
 _ADAPTER_STUCK_THRESHOLD = 200     # consecutive saturated steps before kick
 _ADAPTER_SAT_THRESHOLD = 0.75      # fraction of decoder signals pegged at 0/1 = stuck
 
-# The mind's conduit is emptied by this reader once it has read all of it and the file is at least this long
-# (the same size at which the vendored bridge compacts a tract it has drained: its _COMPACT_THRESHOLD_BYTES).
-_CONDUIT_EMPTY_BYTES = 1024 * 1024
-
 
 def _lazy_imports():
     global _torch, _brain_module, _lenia_module, _encoder_module, _splat_adapter_module
@@ -353,18 +354,11 @@ class ProtoUniBrainSocket(ElmerSocket):
         self._adapter_stuck_steps = 0
         self._adapter_kick_count = 0
         self._adapter_sat_frac = 0.0
-        self._river_reads = 0            # cycles that delivered an entry of the mind's conduit to the encoder
-        self._river_entries = 0          # entries read off the conduit in total
-        self._river_passed = 0           # of those, entries the encoder did not get (it takes one a forward)
-        self._river_emptied = 0          # times the fully read conduit was emptied
-        self._river_fired_lock = threading.Lock()   # the drain thread adds, Elmer's pulse thread takes
-        self._river_fired_held = []      # fired-node vectors read off the conduit, in the order read, not yet taken
-        self._river_fired_nodes = 0      # fired nodes named by the entries read
-        self._river_embeddings_held_total = 0  # vectors read off the conduit in total
-        self._river_embeddings_taken = 0 # of those, handed over by take_fired_embeddings()
-        self._river_embeddings_missing = 0     # fired nodes whose vector was nil or unusable (WARN)
-        self._river_entries_undecoded = 0      # entries whose payload could not be unpacked (WARN)
-        self._river_entries_without_field = 0  # entries with fired nodes and no fired_node_embeddings field (WARN)
+        self._river_offer_lock = threading.Lock()   # the pulse thread offers, the brain drain thread takes
+        self._river_offered = None       # the newest entry of the mind's conduit not yet given to the encoder
+        self._river_reads = 0            # entries given to the encoder
+        self._river_entries = 0          # entries offered
+        self._river_passed = 0           # offered and overtaken by a newer one before the encoder's next cycle
         self._deposit_warned = False
 
     def set_body_lock(self, lock) -> None:
@@ -1088,215 +1082,35 @@ class ProtoUniBrainSocket(ElmerSocket):
         except Exception as exc:
             logger.debug("ProtoUniBrain: weight stats log failed: %s", exc)
 
-    def _conduit_paths(self):
-        """(tract, cursor) of the mind's conduit to this body: <tracts root>/neurograph/proto_unibrain.{tract,cursor}."""
-        base = os.path.join(tracts_root(), "neurograph", "proto_unibrain")
-        return base + ".tract", base + ".cursor"
+    def offer_entry(self, entry: Any) -> None:
+        """The newest entry of the mind's conduit, from the intake (elmer_hook's pulse). A newer one takes its place."""
+        with self._river_offer_lock:
+            if self._river_offered is not None:
+                self._river_passed += 1
+            self._river_offered = entry
+            self._river_entries += 1
 
     def _read_river_delta(self):
-        """Read what the mind did since the last cycle, from its own conduit (a BTF tract).
+        """What the mind did since the last cycle: the newest entry of its own conduit, as the wheel's own entry object.
 
-        The mind writes one raw ENTRY_TOPOLOGY per step it takes (NeuroGraph ng_topology_delta.py). This reads
-        the entries written since the cursor and returns the NEWEST one as the wheel's own entry object, which
-        the encoder takes on its Rust path. The encoder takes one entry a forward, so when a cycle reads several
-        the older ones are counted in _river_passed.
+        The encoder takes one entry a forward, so of several offered since the last cycle it gets the newest; the others
+        are counted in _river_passed (their vectors went into Elmer's substrate all the same). The file, its cursor and
+        the acknowledging are the intake's (core/mind_conduit.py): nothing is lost here when this socket is replaced
+        except the one entry it was offered and had not used.
 
-        Returns {'topology': PyTopologyEntry, 'outcomes': None}, or None when nothing new arrived (the
-        encoder's idle path).
-
-        # ---- Changelog ----
-        # [2026-12-29] DudeMan CC (brief conduit1229 PART B) -- the tract + cursor reader is restored (was: the
-        #   Commons bucket of 2026-10-11). #249's cursor, magic b"TB" and ERROR on failure, #251's topology
-        #   entries; the entry is handed over as it is, not re-keyed into a dict.
-        # [2026-10-11] Claude Code (Opus 5.5, lane river-feed-fix) -- read the Commons, not a dead tract (REMOVED above).
-        # [2026-05-25] CC -- Fix #251 / #249 (topology entries, BTF magic, cursor).
-        # -------------------
+        Returns {'topology': PyTopologyEntry, 'outcomes': None}, or None when nothing new came (the idle path).
         """
-        try:
-            import fcntl
-            import ng_tract
-            tract_path, cursor_path = self._conduit_paths()
-            if not os.path.exists(tract_path):
-                return None
-            offset = self._read_conduit_cursor(cursor_path)
-            with open(tract_path, "rb") as f:
-                fcntl.flock(f.fileno(), fcntl.LOCK_SH)     # never read into a frame the mind is still writing
-                try:
-                    st = os.fstat(f.fileno())
-                    file_size = st.st_size
-                    if offset > file_size:
-                        logger.warning("Mind conduit: the cursor (%d) is past the end of %s (%d): the file was "
-                                       "emptied or replaced; reading from 0", offset, tract_path, file_size)
-                        offset = 0
-                    if offset >= file_size:
-                        return None                         # nothing new
-                    f.seek(offset)
-                    data = f.read(file_size - offset)
-                finally:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-            if not data:
-                return None
-
-            newest = None
-            topo_count = 0
-            other = 0
-            fired_vectors = []                               # this read's vectors, every entry, in the order read
-            tally = {"fired": 0, "missing": 0, "undecoded": 0, "without_field": 0}
-            for entry in ng_tract.TractReader(data):
-                if getattr(entry, "entry_type", None) == ng_tract.ENTRY_TOPOLOGY:
-                    newest = entry
-                    topo_count += 1
-                    self._unpack_fired_embeddings(entry, fired_vectors, tally)
-                else:
-                    other += 1
-            if other:
-                logger.warning("Mind conduit: %d entries that are not topology entries were read past in %s",
-                               other, tract_path)
-
-            # Advance the cursor to the end of what was read (at most once, as before: before the encoder runs)
-            if not self._write_conduit_cursor(cursor_path, file_size, topo_count):
-                return None                                  # the same entries are read again next cycle
-            # Only now (the cursor is written): a cycle that is read again never counts or hands over twice.
-            self._river_fired_nodes += tally["fired"]
-            if tally["undecoded"] or tally["missing"]:
-                self._river_entries_undecoded += tally["undecoded"]
-                self._river_entries_without_field += tally["without_field"]
-                self._river_embeddings_missing += tally["missing"]
-                logger.warning("Mind conduit: this read had %d entries that could not be unpacked and %d fired nodes "
-                               "without a usable vector (%d entries had no fired_node_embeddings field); so far %d "
-                               "entries not unpacked, %d vectors missing", tally["undecoded"], tally["missing"],
-                               tally["without_field"], self._river_entries_undecoded, self._river_embeddings_missing)
-            if fired_vectors:
-                with self._river_fired_lock:
-                    self._river_fired_held.extend(fired_vectors)
-                    self._river_embeddings_held_total += len(fired_vectors)
-            if file_size >= _CONDUIT_EMPTY_BYTES:
-                self._empty_read_conduit(tract_path, cursor_path, file_size, st.st_ino)
-
-            if newest is None:
+        with self._river_offer_lock:
+            entry, self._river_offered = self._river_offered, None
+            if entry is None:
                 return None
             self._river_reads += 1
-            self._river_entries += topo_count
-            self._river_passed += topo_count - 1
-            return {"topology": newest, "outcomes": None}
+        return {"topology": entry, "outcomes": None}
 
-        except Exception as exc:
-            logger.error("River read failed: %s", exc)
-            return None
-
-    @staticmethod
-    def _unpack_fired_embeddings(entry, into: list, tally: Dict[str, int]) -> None:
-        """Append to `into` the vector of every fired node of one conduit entry, in the entry's own firing order.
-
-        The entry's eighth field (fired_node_embeddings) is a list aligned to fired_node_ids: raw little-endian
-        float32 bytes, or nil where the mind had no vector. Nothing is capped, sorted or skipped by content; a nil
-        or unusable vector is counted in `tally` (fired, missing, undecoded, without_field), never replaced by a
-        made-up one. The caller adds the tally to the socket's counts once the cursor is written.
-        """
-        try:
-            import msgpack
-            step = msgpack.unpackb(bytes(entry.raw()), raw=False)
-            fired = step.get("fired_node_ids") or []
-            vectors = step.get("fired_node_embeddings")
-        except Exception:
-            tally["undecoded"] += 1
-            return
-        tally["fired"] += len(fired)
-        if vectors is None:
-            if fired:
-                tally["without_field"] += 1
-                tally["missing"] += len(fired)
-            return
-        missing = max(0, len(fired) - len(vectors))
-        for raw in vectors:
-            vec = None
-            if isinstance(raw, (bytes, bytearray, memoryview)) and len(raw) and len(raw) % 4 == 0:
-                vec = np.frombuffer(bytes(raw), dtype="<f4").astype(np.float32)
-            if vec is None or not vec.size:
-                missing += 1
-                continue
-            into.append(vec)
-        tally["missing"] += missing
-
-    def take_fired_embeddings(self) -> list:
-        """Hand over, once, every fired-node vector read off the conduit since the last take, in the order read.
-
-        Returns River events of the shape Elmer's intake already takes: [{'embedding': float32 vector}, ...]. An
-        event carries no target and no success: the entry has neither, so the intake's own defaults hold.
-        """
-        with self._river_fired_lock:
-            held, self._river_fired_held = self._river_fired_held, []
-            self._river_embeddings_taken += len(held)
-        return [{"embedding": vec} for vec in held]
-
-    def conduit_status(self) -> Dict[str, Any]:
-        """Counts of what this body took off the mind's conduit (numbers only)."""
-        with self._river_fired_lock:
-            held = len(self._river_fired_held)
-        return {
-            "reads": self._river_reads, "entries_taken": self._river_entries,
-            "entries_not_given_to_encoder": self._river_passed, "emptied": self._river_emptied,
-            "fired_nodes": self._river_fired_nodes, "embeddings_read": self._river_embeddings_held_total,
-            "embeddings_taken": self._river_embeddings_taken, "embeddings_held": held,
-            "embeddings_missing": self._river_embeddings_missing,
-            "entries_undecoded": self._river_entries_undecoded,
-            "entries_without_embeddings_field": self._river_entries_without_field,
-        }
-
-    @staticmethod
-    def _read_conduit_cursor(cursor_path: str) -> int:
-        import json as _json
-        if not os.path.exists(cursor_path):
-            return 0
-        try:
-            with open(cursor_path) as cf:
-                return max(0, int(_json.load(cf).get("offset", 0)))
-        except Exception as exc:
-            logger.warning("Mind conduit: the cursor %s could not be read (%s); reading from 0", cursor_path, exc)
-            return 0
-
-    @staticmethod
-    def _write_conduit_cursor(cursor_path: str, offset: int, entries: int) -> bool:
-        """Write the cursor through a temp file + os.replace. False (said at ERROR) = not written."""
-        import json as _json
-        tmp = cursor_path + ".tmp"
-        try:
-            with open(tmp, "w") as cf:
-                _json.dump({"offset": int(offset), "ts": time.time(), "entries": int(entries)}, cf)
-            os.replace(tmp, cursor_path)
-            return True
-        except Exception as exc:
-            logger.error("Mind conduit: the cursor %s could not be written (%s); nothing is taken this cycle",
-                         cursor_path, exc)
-            return False
-
-    def _empty_read_conduit(self, tract_path: str, cursor_path: str, read_to: int, ino: int) -> bool:
-        """Empty the conduit when all of it has been read. True = emptied.
-
-        Under flock(LOCK_EX) on the inode every tract writer locks: if the path is still that inode and nothing
-        was appended since the read, the file is cut to 0 and the cursor set to 0. Otherwise nothing is done and
-        the next cycle reads on. A crash between the cut and the cursor write leaves a cursor past the end of the
-        file, which the reader restarts from 0.
-        """
-        import fcntl
-        try:
-            with open(tract_path, "r+b") as f:
-                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-                try:
-                    st = os.fstat(f.fileno())
-                    if st.st_ino != ino or os.stat(tract_path).st_ino != ino or st.st_size != read_to:
-                        return False
-                    os.ftruncate(f.fileno(), 0)
-                    os.fsync(f.fileno())
-                    self._write_conduit_cursor(cursor_path, 0, 0)
-                finally:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-            self._river_emptied += 1
-            logger.info("Mind conduit: read to its end (%d bytes) and emptied", read_to)
-            return True
-        except Exception as exc:
-            logger.warning("Mind conduit: %s could not be emptied (%s)", tract_path, exc)
-            return False
+    def encoder_status(self) -> Dict[str, int]:
+        """Counts only: entries offered, given to the encoder, and passed over for a newer one."""
+        return {"entries_offered_to_the_body": self._river_entries, "entries_given_to_the_encoder": self._river_reads,
+                "entries_passed_for_a_newer_one": self._river_passed}
 
     def health(self) -> SocketHealth:
         h = self._make_health("healthy" if self._loaded else "offline")

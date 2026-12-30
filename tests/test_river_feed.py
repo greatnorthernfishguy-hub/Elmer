@@ -3,6 +3,10 @@ Tests for protoUniBrain's River feed (the Commons bucket), its ET_TRACTS_DIR-sco
 ELMER_WORKSPACE_DIR-scoped instance files (#1075 / #1079).
 
 # ---- Changelog ----
+# [2026-12-29 22:12] DudeMan CC (laptop; brief conduit1229 addendum 15 point 7) -- the reader's own tests (core/mind_conduit.py)
+#   What: acknowledgement per entry, the file's identity, the failure between the cut and the cursor, damage in the middle and
+#         at the end, an append waiting inside the emptying window, a writer and a reader side by side.
+#   Why:  outside review 1 M7: the earlier race test appended before the emptying began.
 # [2026-12-29 13:28] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 PART B) -- the River feed is the mind's conduit
 #   What: the Commons-bucket tests are replaced by tests of the restored tract + cursor reader: real entries written
 #         with the wheel's own deposit_topology under a made-up ET_TRACTS_DIR, read by _read_river_delta().
@@ -20,6 +24,8 @@ ELMER_WORKSPACE_DIR-scoped instance files (#1075 / #1079).
 import json
 import os
 import sys
+import threading
+import time
 import types
 
 import numpy as np
@@ -27,6 +33,7 @@ import pytest
 
 from core import instance_paths
 import core.proto_brain_socket as pbs
+from core.mind_conduit import MindConduitReader
 from core.proto_brain_socket import ProtoUniBrainSocket
 
 
@@ -65,150 +72,251 @@ def _step(entry):
     return msgpack.unpackb(bytes(entry.raw()), raw=False)
 
 
-def test_no_conduit_and_empty_conduit_are_idle(conduit):
-    _write, tract, cursor = conduit
-    sock = ProtoUniBrainSocket()
-    assert sock._read_river_delta() is None                  # no file
-    open(tract, "wb").close()
-    assert sock._read_river_delta() is None                  # empty file
-    assert not os.path.exists(cursor)
-    assert (sock._river_reads, sock._river_entries, sock._river_passed) == (0, 0, 0)
+def _all(reader, ack=True):
+    """One pass as the intake makes it, without a substrate: every stretch, acknowledged, then the emptying."""
+    start = reader.begin()
+    if start is None:
+        return []
+    out = []
+    for f in reader.frames(start):
+        out.append(f)
+        if ack:
+            assert reader.ack(f)
+    if ack:
+        reader.empty(reader.position)
+    return out
 
 
-def test_the_newest_step_reaches_the_encoder_as_the_wheels_own_entry(conduit):
-    write, tract, cursor = conduit
-    write(11, fired=["a", "b"], confirmed=2)
-    write(12, fired=["c"], hes=["h1"], pruned=3, sprouted=1, surprised=4)
-    sock = ProtoUniBrainSocket()
-    d = sock._read_river_delta()
-    assert d["outcomes"] is None
-    e = d["topology"]
-    assert type(e).__name__ == "PyTopologyEntry", "the type the encoder takes on its Rust path (not a dict)"
-    assert _step(e) == {"timestep": 12, "fired_node_ids": ["c"], "fired_hyperedge_ids": ["h1"],
-                        "synapses_pruned": 3, "synapses_sprouted": 1,
-                        "predictions_confirmed": 0, "predictions_surprised": 4}
-    import ng_tract
-    he, glob = ng_tract.extract_topology_features(e, 8)      # what the encoder does with it
-    assert glob.shape[0] == 8
-    assert (sock._river_reads, sock._river_entries, sock._river_passed) == (1, 2, 1)
-    assert json.load(open(cursor))["offset"] == os.path.getsize(tract)
+def _steps(frames):
+    return [_step(f.entry)["timestep"] for f in frames if f.entry is not None]
 
 
-def test_the_cursor_gives_only_what_is_new_and_survives_a_new_socket(conduit):
-    write, tract, cursor = conduit
-    write(1, fired=["a"])
-    sock = ProtoUniBrainSocket()
-    assert _step(sock._read_river_delta()["topology"])["timestep"] == 1
-    assert sock._read_river_delta() is None                  # nothing new: the encoder's idle path
-    write(2)
-    write(3, fired=["z"])
-    again = ProtoUniBrainSocket()                            # a restart: the cursor is on disk
-    assert _step(again._read_river_delta()["topology"])["timestep"] == 3
-    assert (again._river_entries, again._river_passed) == (2, 1)
-    assert again._read_river_delta() is None
+def _corrupt(path, at, data):
+    with open(path, "r+b") as f:
+        f.seek(at)
+        f.write(data)
 
 
-def test_a_cursor_past_the_end_restarts_at_zero_and_says_so(conduit, caplog):
-    write, tract, cursor = conduit
-    write(5)
-    json.dump({"offset": 10 ** 9, "ts": 0, "entries": 0}, open(cursor, "w"))
-    sock = ProtoUniBrainSocket()
-    with caplog.at_level("WARNING", logger="elmer.proto_brain"):
-        assert _step(sock._read_river_delta()["topology"])["timestep"] == 5
-    assert any("past the end" in r.getMessage() for r in caplog.records)
+# ---------------------------------------------------------------- the encoder's side
 
-
-def test_a_cursor_inside_an_entry_finds_the_next_entry(conduit):
-    write, tract, cursor = conduit
-    write(1, fired=["a" * 40])
-    first = os.path.getsize(tract)
-    write(2)
-    json.dump({"offset": first - 5, "ts": 0, "entries": 1}, open(cursor, "w"))   # 5 bytes before entry 2
-    sock = ProtoUniBrainSocket()
-    assert _step(sock._read_river_delta()["topology"])["timestep"] == 2
-
-
-def test_an_entry_with_every_fired_nodes_vector_reaches_the_encoder_whole(conduit):
-    # [2026-12-29 14:44] the mind's entry carries each fired node's own vector (an eighth field). Nothing of it is left
-    # out on the way in: the entry object itself is handed over, and the wheel's own feature reader still takes it.
+def test_the_newest_entry_offered_reaches_the_encoder_whole(conduit):
     import msgpack
     import ng_tract
-    import numpy as np
     write, tract, cursor = conduit
     vecs = [np.full(768, i / 10.0, dtype="<f4").tobytes() for i in range(40)] + [None]
     raw = msgpack.packb({"timestep": 9, "fired_node_ids": ["n%d" % i for i in range(41)], "fired_hyperedge_ids": ["h"],
                          "synapses_pruned": 1, "synapses_sprouted": 2, "predictions_confirmed": 3, "predictions_surprised": 4,
                          "fired_node_embeddings": vecs}, use_bin_type=True)
+    write(8, fired=["a"])
     ng_tract.deposit_topology(raw, "neurograph", [tract])
-    entry = ProtoUniBrainSocket()._read_river_delta()["topology"]
-    assert type(entry).__name__ == "PyTopologyEntry" and bytes(entry.raw()) == raw, "the entry is handed over whole"
-    assert _step(entry)["fired_node_embeddings"] == vecs and len(_step(entry)["fired_node_ids"]) == 41
-    assert len(ng_tract.extract_topology_features(entry, 8)[1]) == 8
-
-
-def test_a_fully_read_long_conduit_is_emptied_and_the_writer_goes_on(conduit, monkeypatch):
-    write, tract, cursor = conduit
-    monkeypatch.setattr(pbs, "_CONDUIT_EMPTY_BYTES", 200)
-    for t in range(1, 9):
-        write(t, fired=["n%d" % t] * 5)
-    assert os.path.getsize(tract) > 200
     sock = ProtoUniBrainSocket()
-    assert _step(sock._read_river_delta()["topology"])["timestep"] == 8
-    assert os.path.getsize(tract) == 0 and json.load(open(cursor))["offset"] == 0
-    assert sock._river_emptied == 1
-    write(9)                                                 # the mind's writer appends at the new end
-    assert _step(sock._read_river_delta()["topology"])["timestep"] == 9
-    assert sock._river_entries == 9 and sock._river_passed == 7
+    assert sock._read_river_delta() is None, "nothing offered: the encoder's idle path"
+    for f in _all(MindConduitReader()):
+        sock.offer_entry(f.entry)
+    d = sock._read_river_delta()
+    assert d["outcomes"] is None and type(d["topology"]).__name__ == "PyTopologyEntry" and bytes(d["topology"].raw()) == raw
+    assert len(ng_tract.extract_topology_features(d["topology"], 8)[1]) == 8
+    assert sock._read_river_delta() is None, "an entry is given once"
+    assert sock.encoder_status() == {"entries_offered_to_the_body": 2, "entries_given_to_the_encoder": 1,
+                                     "entries_passed_for_a_newer_one": 1}
 
 
-def test_a_short_conduit_is_not_emptied(conduit):
+# ---------------------------------------------------------------- the cursor
+
+def test_no_file_and_an_empty_file_are_nothing_to_read(conduit):
+    _write, tract, cursor = conduit
+    r = MindConduitReader()
+    assert r.begin() is None
+    open(tract, "wb").close()
+    assert r.begin() is None and not os.path.exists(cursor)
+
+
+def test_reading_moves_nothing_only_the_acknowledgement_does(conduit):
+    write, tract, cursor = conduit
+    for t in (1, 2, 3):
+        write(t, fired=["a"])
+    r = MindConduitReader()
+    assert _steps(_all(r, ack=False)) == [1, 2, 3] and not os.path.exists(cursor)
+    first = next(r.frames(r.begin()))
+    assert r.ack(first)
+    assert _steps(_all(MindConduitReader(), ack=False)) == [2, 3], "a new process goes on after what was acknowledged"
+
+
+def test_a_fully_read_file_is_emptied_whatever_its_length_and_the_writer_goes_on(conduit):
     write, tract, cursor = conduit
     write(1)
-    sock = ProtoUniBrainSocket()
-    assert sock._read_river_delta() is not None
-    assert os.path.getsize(tract) > 0 and sock._river_emptied == 0
+    r = MindConduitReader()
+    assert _steps(_all(r)) == [1] and os.path.getsize(tract) == 0 and r.counts["emptied"] == 1
+    write(2)
+    assert _steps(_all(r)) == [2] and r.counts["cursors_of_another_file"] == 0
 
 
-def test_emptying_is_refused_when_something_was_appended_since_the_read(conduit):
+def test_a_failure_between_the_cut_and_the_cursor_never_skips_new_data(conduit, monkeypatch, caplog):
+    write, tract, cursor = conduit
+    write(1, fired=["a" * 30])
+    r = MindConduitReader()
+    monkeypatch.setattr(r, "_cursor_after_the_cut", lambda: None)          # the process ends right after the cut
+    assert _steps(_all(r)) == [1] and os.path.getsize(tract) == 0
+    old = json.load(open(cursor))["offset"]
+    for t in (2, 3, 4):
+        write(t, fired=["b" * 30])
+    assert os.path.getsize(tract) > old > 0, "the file grew past the old cursor: an offset alone would skip entries"
+    again = MindConduitReader()
+    with caplog.at_level("ERROR", logger="elmer.mind_conduit"):
+        assert _steps(_all(again)) == [2, 3, 4]
+    assert again.counts["cursors_of_another_file"] == 1 and "made for another file" in caplog.text
+
+
+def test_a_replaced_or_shorter_file_and_an_unreadable_cursor_are_read_from_zero_and_said(conduit, caplog):
+    write, tract, cursor = conduit
+    for t in (1, 2):
+        write(t)
+    r = MindConduitReader()
+    r.ack(next(r.frames(r.begin())))
+    os.remove(tract)
+    write(3)
+    with caplog.at_level("ERROR", logger="elmer.mind_conduit"):
+        assert _steps(_all(MindConduitReader(), ack=False)) == [3]
+        open(cursor, "w").write("{not json")
+        bad = MindConduitReader()
+        assert _steps(_all(bad, ack=False)) == [3] and bad.counts["cursors_of_another_file"] == 1
+    assert "cannot be read" in caplog.text
+
+
+def test_a_cursor_that_cannot_be_written_stops_the_reading_and_repeats_nothing(conduit, monkeypatch, caplog):
+    write, tract, cursor = conduit
+    write(1), write(2)
+    r = MindConduitReader()
+    frame = next(r.frames(r.begin()))
+    real = r._store_cursor
+    monkeypatch.setattr(os, "replace", lambda *a: (_ for _ in ()).throw(OSError("full")))
+    with caplog.at_level("ERROR", logger="elmer.mind_conduit"):
+        assert r.hold(frame) is False, "not named in the cursor: nothing of it may be deposited"
+        assert r.ack(frame) is False
+        assert r.begin() is None, "still not writable: nothing more is taken in"
+    monkeypatch.undo()
+    monkeypatch.setenv("ET_TRACTS_DIR", os.path.dirname(os.path.dirname(tract)))
+    assert _steps(r.frames(r.begin())) == [2], "what was taken in is not taken in again once it can be written"
+    assert "cannot be written" in caplog.text and r.counts["cursor_write_failures"] >= 2
+
+
+# ---------------------------------------------------------------- damage: every byte is named
+
+@pytest.mark.parametrize("what", ["frames_damaged", "residue_not_a_frame"])
+def test_damage_in_the_middle_costs_only_itself_and_is_named_with_its_place(conduit, caplog, what):
+    write, tract, cursor = conduit
+    ends = []
+    for t in (1, 2, 3):
+        write(t, fired=["x" * 50])
+        ends.append(os.path.getsize(tract))
+    if what == "frames_damaged":
+        _corrupt(tract, ends[0] + 60, b"\xff\xff\xff")                      # inside the payload of entry 2
+    else:
+        _corrupt(tract, ends[0], b"{ not a frame")                           # its magic is gone; it begins like a JSON line
+    r = MindConduitReader()
+    with caplog.at_level("WARNING", logger="elmer.mind_conduit"):
+        assert _steps(_all(r)) == [1, 3], "a residue that begins with a brace does not swallow the entry behind it"
+    assert r.counts[what] == 1 and r.counts["bytes_passed_over"] == ends[1] - ends[0]
+    assert "at %d were passed over" % ends[0] in caplog.text
+
+
+def test_a_wrong_length_does_not_swallow_what_follows(conduit):
+    import struct
     write, tract, cursor = conduit
     write(1)
-    size = os.path.getsize(tract)
-    ino = os.stat(tract).st_ino
-    write(2)                                                 # lands between the read and the lock
-    sock = ProtoUniBrainSocket()
-    assert sock._empty_read_conduit(tract, cursor, size, ino) is False
-    assert os.path.getsize(tract) > size, "nothing unread is ever cut"
-    assert sock._empty_read_conduit(tract, cursor, os.path.getsize(tract), ino + 1) is False   # another file
+    one = os.path.getsize(tract)
+    write(2), write(3)
+    for wrong in (10, 2 ** 31):                                              # too short for a frame; longer than the file
+        _corrupt(tract, one + 4, struct.pack("=I", wrong))
+        assert _steps(_all(MindConduitReader(), ack=False)) == [1, 3]
 
 
-def test_a_cursor_that_cannot_be_written_takes_nothing_and_says_so(conduit, caplog):
+def test_a_torn_tail_is_counted_and_does_not_keep_the_file_full(conduit, caplog):
     write, tract, cursor = conduit
     write(1)
-    os.makedirs(cursor)                                      # a folder where the cursor file must go
-    sock = ProtoUniBrainSocket()
-    with caplog.at_level("ERROR", logger="elmer.proto_brain"):
-        assert sock._read_river_delta() is None
-    assert any("could not be written" in r.getMessage() for r in caplog.records)
-    assert sock._river_entries == 0, "not counted as taken: it is read again once the cursor can be written"
+    one = os.path.getsize(tract)
+    write(2)
+    with open(tract, "r+b") as f:
+        f.truncate(one + 40)                                                 # entry 2 was cut off by a crash
+    r = MindConduitReader()
+    with caplog.at_level("WARNING", logger="elmer.mind_conduit"):
+        assert _steps(_all(r)) == [1]
+    assert r.counts["frames_cut_short"] == 1 and r.counts["bytes_passed_over"] == 40 and os.path.getsize(tract) == 0
+    write(3)
+    assert _steps(_all(r)) == [3]
 
 
-def test_river_read_failure_is_soft_and_loud(conduit, monkeypatch, caplog):
+def test_a_whole_frame_the_wheel_does_not_decode_is_named(conduit):
+    import struct
+    import zlib
+    write, tract, cursor = conduit
+    payload = b"an older payload"
+    with open(tract, "wb") as f:
+        f.write(b"BT\x01\x02" + struct.pack("=I", 24 + len(payload)) + struct.pack("=d", 1.0) + struct.pack("=I", zlib.crc32(payload))
+                + b"\x01\x00\x00\x00" + payload)
+    write(5)
+    r = MindConduitReader()
+    assert _steps(_all(r)) == [5] and r.counts["frames_of_another_shape"] == 1 and r.counts["bytes_passed_over"] == 40
+
+
+def test_the_file_is_never_read_in_one_allocation(conduit, monkeypatch):
+    write, tract, cursor = conduit
+    for t in range(1, 60):
+        write(t, fired=["y" * 200] * 20)
+    size, asked = os.path.getsize(tract), []
+    r = MindConduitReader()
+    real = r._check
+    monkeypatch.setattr(type(r), "_decode", staticmethod(lambda d, _r=type(r)._decode: (asked.append(len(d)), _r(d))[1]))
+    assert len(_steps(_all(r))) == 59 and max(asked) < size / 20
+
+
+# ---------------------------------------------------------------- the writer and the emptying at the same time
+
+def test_an_append_that_arrives_inside_the_emptying_is_never_lost(conduit, monkeypatch):
+    """The writer is released only when the reader holds the exclusive lock and has already checked the file's length."""
     write, tract, cursor = conduit
     write(1)
-    bad = types.ModuleType("ng_tract")                       # a wheel without the reader
-    monkeypatch.setitem(sys.modules, "ng_tract", bad)
-    with caplog.at_level("ERROR", logger="elmer.proto_brain"):
-        assert ProtoUniBrainSocket()._read_river_delta() is None
-    assert any("River read failed" in r.getMessage() for r in caplog.records)
+    r = MindConduitReader()
+    inside, t = threading.Event(), None
+    real = os.ftruncate
+
+    def cut(fd, n):
+        nonlocal t
+        t = threading.Thread(target=write, args=(2,))
+        t.start()
+        time.sleep(0.3)                                                      # the wheel's append is waiting for this lock
+        inside.set()
+        assert t.is_alive(), "the append waits outside while the file is cut"
+        real(fd, n)
+    monkeypatch.setattr(os, "ftruncate", cut)
+    assert _steps(_all(r)) == [1]
+    t.join(10)
+    monkeypatch.setattr(os, "ftruncate", real)
+    assert inside.is_set() and _steps(_all(r)) == [2]
+
+
+def test_a_writer_and_a_reader_side_by_side_lose_and_repeat_nothing(conduit):
+    write, tract, cursor = conduit
+    r, got, done = MindConduitReader(), [], threading.Event()
+
+    def writing():
+        for t in range(1, 401):
+            write(t, fired=["z"] * (t % 7))
+        done.set()
+    w = threading.Thread(target=writing)
+    w.start()
+    while not done.is_set() or os.path.getsize(tract):
+        got += _steps(_all(r))
+    w.join()
+    assert got == list(range(1, 401)) and r.counts["bytes_passed_over"] == 0 and r.counts["emptied"] >= 2
 
 
 def test_the_intake_has_no_commons_bucket_and_no_embedder():
-    src = open(pbs.__file__).read()
-    code = "\n".join(ln for ln in src.splitlines() if not ln.lstrip().startswith("#"))
-    body = code[code.index("    def _read_river_delta(self):"):code.index("    def health(self)")]
-    for word in ("bucket_recent", "get_commons", "ng_embed", "embed("):
-        assert word not in body, word
-    assert not hasattr(ProtoUniBrainSocket, "_river_row_vector") and not hasattr(pbs, "_RIVER_BUCKET_LIMIT")
+    import core.mind_conduit as mc
+    for src in (open(mc.__file__).read(), open(pbs.__file__).read().split("    def offer_entry(")[1].split("    def health(self)")[0]):
+        code = "\n".join(ln for ln in src.splitlines() if not ln.lstrip().startswith("#"))
+        for word in ("bucket_recent", "get_commons", "ng_embed", "embed(", "record_outcome"):
+            assert word not in code, word
 
 
 def test_tracts_root_follows_et_tracts_dir(monkeypatch, tmp_path):

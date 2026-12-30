@@ -2,6 +2,8 @@
 Tests for E1 (2026-10-12): protoUniBrain's idle cycles are silence for Flow-Lenia F1.
 
 # ---- Changelog ----
+# [2026-12-29 22:12] DudeMan CC (laptop; brief conduit1229 addendum 15) -- the entry reaches the socket from the intake (offer_entry), the
+#   file being read by core/mind_conduit.py; what is asserted is unchanged.
 # [2026-12-29 13:28] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 PART B) -- the River here is the mind's conduit
 #   What: the fixture writes a real step entry on tracts/neurograph/proto_unibrain.tract (was: a fake Commons row).
 #   Why:  the proto reads its own mind's conduit, not the Commons. A cycle with a new entry is traffic, one without
@@ -29,6 +31,7 @@ torch = pytest.importorskip("torch")
 
 import core.proto_brain_socket as pbs  # noqa: E402
 from core.base_socket import GraphSnapshot  # noqa: E402
+from core.mind_conduit import MindConduitReader  # noqa: E402
 
 
 @pytest.fixture
@@ -42,11 +45,15 @@ def medium(monkeypatch, tmp_path):
     os.makedirs(os.path.dirname(tract))
     monkeypatch.setattr(pbs, "_torch", torch)
 
-    def add(timestep):
+    def add(timestep, sock):
         raw = msgpack.packb({"timestep": timestep, "fired_node_ids": ["n"], "fired_hyperedge_ids": [],
                              "synapses_pruned": 0, "synapses_sprouted": 0, "predictions_confirmed": 0,
                              "predictions_surprised": 0}, use_bin_type=True)
         ng_tract.deposit_topology(raw, "neurograph", [tract])
+        reader = MindConduitReader()                       # what the intake does: read, acknowledge, offer the newest
+        for frame in reader.frames(reader.begin()):
+            reader.ack(frame)
+            sock.offer_entry(frame.entry)
 
     return types.SimpleNamespace(add=add)
 
@@ -110,7 +117,7 @@ def test_idle_cycle_is_captured_as_silence_and_river_cycle_as_traffic(medium):
     s = _socket(eng)
     snap = GraphSnapshot.empty()
     s.process(snap, {})                                   # empty River: the encoder's idle filler
-    medium.add(7)
+    medium.add(7, s)
     s.process(snap, {})                                   # one step of the mind on the conduit
     s.process(snap, {})                                   # nothing new again
     assert s._brain.seen == [0, 1, 0]

@@ -19,6 +19,17 @@ stats() / health():
     and autonomic state.
 
 # ---- Changelog ----
+# [2026-12-29 22:10] DudeMan CC (laptop; brief conduit1229 addendum 15 points 2, 3, 6; outside review 1: H3, H4, H5, M3, M6)
+#   What: (1) _take_in_conduit(), the LAST task of the pulse: each entry is named in the cursor, deposited, then
+#             acknowledged (core/mind_conduit.py); a pass uses at most half of the pulse's interval and leaves the rest in
+#             the file. (2) A rim that is not whole: nothing deposited, nothing acknowledged, the vectors stay in the file.
+#             (3) The rim is checked by the identity of its 22 entries, under the ecosystem's _ops_lock; a failed
+#             inspection says its cause. (4) _on_river_events() returns the events it did not take in; an empty answer of
+#             record_outcome() is not a deposit; a rim hit is counted apart. (5) stop() joins the pulse before the engine
+#             is torn down. (6) Failures that were silent or DEBUG here are ERROR or WARNING, with counts.
+#   Why:  acknowledged vectors were held only in memory; a refusal threw them away; a backlog could hold the pulse for
+#         over a minute; the rim gate counted 22 of anything.
+#   How:  the existing pulse and the existing intake; no new thread, no vendored file touched.
 # [2026-12-29 18:56] DudeMan CC (laptop; brief conduit1229 addendum 14) -- a switch for the start-up updater: ELMER_AUTO_UPDATE
 #   What: 0 / false / no / off = ng_updater is not imported and not called, and one INFO line says so. Unset or any
 #         other value = exactly as before (the updater runs; live keeps it).
@@ -202,6 +213,7 @@ from typing import Any, Dict, Optional
 import numpy as np
 
 from core.config import ElmerConfig, load_config
+from core.mind_conduit import MindConduitReader, Say, fired_vectors
 import ng_autonomic
 from core.substrate_signal import COHERENCE_HEALTHY, SubstrateSignal
 from openclaw_adapter import OpenClawAdapter
@@ -229,8 +241,33 @@ def _elmer_health_surprise(m: dict) -> float:
 
 # The Cricket rim of Elmer's substrate instance: data/constitutional_embeddings.json holds 22 entries in four
 # categories (choice_clause, duck_ethics, person_protection, substrate_self_preservation). The mind's conduit vectors
-# are deposited only when all 22 are seeded (Executive addendum 3: "fail loud unless all 22 seeded").
+# are deposited only when every one of them is a frozen node there (Executive addenda 3, 13 and 15).
 _RIM_ENTRIES_REQUIRED = 22
+
+# How much of one pulse's interval the conduit may use (a share of the pulse's own time, not a count of entries). Half: the
+# pulse then does its other tasks first, uses at most half an interval here, and sleeps a whole one, so a backlog is
+# worked off for a third of the time. At the measured 3.3 ms a vector that is about 6,000 vectors a minute, against the
+# live mind's 1,000. An entry that was begun is finished, so a pass can run over by one entry.
+_CONDUIT_PULSE_SHARE = 0.5
+_ENTRY_TOPOLOGY = 2                         # the wheel's ENTRY_TOPOLOGY
+_STOP_WAIT_S = 20.0                         # how long stop() waits for the pulse to finish the entry in hand
+
+_CONDUIT_COUNTS = {
+    "passes": 0, "pass_ms_sum": 0, "pass_ms_max": 0,
+    "passes_ended_by_their_time": 0,        # the rest of the backlog stayed in the file for the next pulse
+    "passes_cut_by_the_stop": 0, "passes_without_a_body": 0, "passes_refused": 0, "pass_failures": 0,
+    "vectors_refused": 0,                   # waiting in the file because the rim is not whole (ERROR); not lost
+    "entries_left_unfinished": 0,           # some vectors not taken in: tried again (ERROR)
+    "entries_undecoded": 0,                 # a whole frame whose payload is not an entry (ERROR)
+    "fired_nodes": 0, "vectors_missing": 0, "vectors_unusable": 0, "vectors_beyond_the_ids": 0,
+    "entries_of_the_older_shape": 0,
+}
+_NOT_DEPOSITABLE = {
+    "vectors_missing": "fired nodes came without a vector (the mind held none)",
+    "vectors_unusable": "vectors are not finite numbers of the substrate's own length and were not deposited",
+    "vectors_beyond_the_ids": "vectors belong to no fired node the entry names and were not deposited",
+    "entries_of_the_older_shape": "entries of the older shape (ids without vectors)",
+}
 
 
 class ElmerHook(OpenClawAdapter):
@@ -303,14 +340,7 @@ class ElmerHook(OpenClawAdapter):
         # --- #109 Pulse loop infrastructure ---
         self._shutdown_event = threading.Event()
         self._in_conversation = False
-        # River intake counts (numbers only; _conduit_status()).
-        self._river_events_seen = 0           # events handed to _on_river_events
-        self._river_events_deposited = 0      # of those, deposited into Elmer's substrate
-        self._river_events_constitutional = 0 # of those, deposits that landed on a rim node (nothing learned)
-        self._river_events_no_embedding = 0   # events that carried no vector (skipped, as before)
-        self._river_events_failed = 0         # absorption errors (WARNING)
-        self._river_take_failures = 0         # failures taking the conduit's vectors from the proto socket
-        self._river_refused_rim_incomplete = 0  # conduit vectors NOT deposited because the rim was not whole (ERROR)
+        self._init_intake_state()
         self._resting_interval = 30.0
         self._conversation_interval = 10.0
 
@@ -439,7 +469,9 @@ class ElmerHook(OpenClawAdapter):
             try:
                 self._pulse_cycle()
             except Exception as exc:
-                logger.debug("Pulse cycle error: %s", exc)
+                self._pulse_errors += 1
+                self._say(logging.ERROR, "pulse", "Elmer: a pulse cycle failed (%s: %s); %d so far",
+                          type(exc).__name__, exc, self._pulse_errors)
             interval = (
                 self._conversation_interval
                 if self._in_conversation
@@ -468,13 +500,13 @@ class ElmerHook(OpenClawAdapter):
         """
         # Drain tracts. Calls _on_river_events() for LAW 7-compliant absorption.
         self._drain_river()
-        # The mind's own conduit: every fired node's raw vector, in firing order, uncapped, to the same intake.
-        # The ONE call site for the conduit's vectors; it lives on this pulse (LAW 8), not under a text turn.
-        self._on_river_events(self._take_conduit_events())
         # Bucket NG substrate metrics from the Commons (#329).
         self._bucket_commons_substrate()
         # Deposit Elmer's substrate health to Commons for THC/Immunis (#329).
         self._deposit_health_to_commons()
+        # The mind's own conduit, LAST: a backlog can then never keep the pulse from its other tasks. The ONE call site;
+        # it lives on this pulse (LAW 8), not under a text turn.
+        self._take_in_conduit()
 
     def _bucket_commons_substrate(self) -> None:
         """Bucket NG substrate metrics from the Commons → _commons_substrate_novelty EWMA.
@@ -552,79 +584,213 @@ class ElmerHook(OpenClawAdapter):
             return (s / t) if t else 0.0
         return None
 
-    def _take_conduit_events(self) -> list:
-        """The fired-node vectors the proto socket read off the mind's conduit since the last pulse, as River events.
+    def _init_intake_state(self) -> None:
+        """The River intake's counts and the conduit's one reader."""
+        # River intake counts (numbers only; _conduit_status()).
+        self._river_events_seen = 0           # events handed to _on_river_events
+        self._river_events_deposited = 0      # of those, deposited into Elmer's substrate
+        self._river_events_constitutional = 0 # of those, deposits that landed on a rim node (nothing learned)
+        self._river_events_no_embedding = 0   # events that carried no vector (skipped, as before)
+        self._river_events_failed = 0         # absorption errors (WARNING)
+        self._pulse_errors = 0                # pulse cycles that raised (ERROR)
+        self._say = Say(logger)               # at once, then one line a minute per kind
+        self._conduit = MindConduitReader()   # the one reader of the mind's conduit (this pulse's thread only)
+        self._conduit_counts = dict(_CONDUIT_COUNTS)
+        self._unfinished = None               # (entry, its events not taken in yet): tried again before anything newer
+        self._refused_to = None               # how far a broken rim's refusal has already counted
 
-        Takes only: the socket owns the conduit's one cursor and reads it on the brain drain thread. [] when there
-        is no proto socket (not loaded yet) or nothing new.
+    def _take_in_conduit(self) -> None:
+        """Take in what the mind did: each entry's fired-node vectors, raw, in firing order, through _on_river_events().
+
+        One entry at a time: named in the cursor, deposited, then acknowledged. What is not deposited stays in the file.
+        A pulse gives this _CONDUIT_PULSE_SHARE of its own interval and leaves the rest IN THE FILE for the next one
+        (pacing: nothing is dropped and nothing is chosen). It ends early when the hook is stopped.
+        """
+        if not self._started:
+            return                                      # the engine is still starting, or was stopped: the file keeps it all
+        interval = self._conversation_interval if self._in_conversation else self._resting_interval
+        t0 = time.monotonic()
+        until = t0 + _CONDUIT_PULSE_SHARE * interval
+        c, reader = self._conduit_counts, self._conduit
+        try:
+            start = reader.begin()
+            if start is None:
+                return
+            broken = self._rim_problem()
+            if broken is not None:
+                self._refuse_conduit(start, until, broken)
+                return
+            self._refused_to = None
+            newest = None
+            for frame in reader.frames(start):
+                if self._shutdown_event.is_set():
+                    c["passes_cut_by_the_stop"] += 1
+                    break
+                if not self._take_in_frame(reader, frame):
+                    break
+                if getattr(frame.entry, "entry_type", None) == _ENTRY_TOPOLOGY:
+                    newest = frame.entry
+                if time.monotonic() >= until:
+                    c["passes_ended_by_their_time"] += 1
+                    break
+            else:
+                reader.empty(reader.position)
+            if newest is not None:
+                self._offer_to_the_body(newest)
+        except Exception as exc:
+            c["pass_failures"] += 1
+            self._say(logging.ERROR, "pass", "Mind conduit: a pass failed (%s: %s); what was not acknowledged stays in the file; "
+                      "%d failures so far", type(exc).__name__, exc, c["pass_failures"])
+        finally:
+            ms = int((time.monotonic() - t0) * 1000)
+            c["passes"] += 1
+            c["pass_ms_sum"] += ms
+            c["pass_ms_max"] = max(c["pass_ms_max"], ms)
+
+    def _take_in_frame(self, reader: MindConduitReader, frame: Any) -> bool:
+        """One stretch of the file. True = acknowledged, go on. False = stop here; it stays in the file."""
+        c = self._conduit_counts
+        if frame.entry is None:
+            return reader.ack(frame)                    # damage: counted and said there
+        if getattr(frame.entry, "entry_type", None) != _ENTRY_TOPOLOGY:
+            reader.counts["entries_of_another_type"] += 1
+            self._say(logging.WARNING, "other_type", "Mind conduit: an entry of another type at %d was read past; %d so far",
+                      frame.start, reader.counts["entries_of_another_type"])
+            return reader.ack(frame)
+        if self._unfinished is not None and self._unfinished[0] == (frame.start, frame.end, frame.entry.timestamp):
+            events = self._unfinished[1]                # the same entry again: only what was not deposited the last time
+        else:
+            events = self._vectors_of(frame)
+        if events:
+            if not reader.hold(frame):
+                return False
+            left = self._on_river_events(events)
+            if left:
+                self._unfinished = ((frame.start, frame.end, frame.entry.timestamp), left)
+                c["entries_left_unfinished"] += 1
+                self._say(logging.ERROR, "unfinished", "Mind conduit: %d of the %d vectors of the entry at %d were not taken in; it is "
+                          "not acknowledged and is tried again at the next pulse; %d times so far", len(left), len(events),
+                          frame.start, c["entries_left_unfinished"])
+                return False
+        self._unfinished = None
+        return reader.ack(frame)
+
+    def _vectors_of(self, frame: Any) -> list:
+        """The entry's vectors as River events, in firing order: no target, no label, no success: the entry carries none."""
+        c = self._conduit_counts
+        before = dict(c)
+        ng = getattr(getattr(self._engine, "_ecosystem", None), "_ng", None)
+        try:
+            vectors = fired_vectors(frame.entry, getattr(ng, "_embedding_dim", None), c)
+        except Exception as exc:
+            c["entries_undecoded"] += 1
+            self._say(logging.ERROR, "undecoded", "Mind conduit: the entry at %d is whole but could not be unpacked (%s: %s): "
+                      "nothing of it is taken in; %d so far", frame.start, type(exc).__name__, exc, c["entries_undecoded"])
+            return []
+        for key, text in _NOT_DEPOSITABLE.items():
+            if c[key] > before[key]:
+                self._say(logging.WARNING, key, "Mind conduit: %d %s on the entry at %d; %d so far", c[key] - before[key], text,
+                          frame.start, c[key])
+        return [{"embedding": v} for v in vectors]
+
+    def _refuse_conduit(self, start: int, until: float, broken: str) -> None:
+        """The rim is not whole: nothing is deposited and nothing is acknowledged. The vectors stay in the file.
+
+        The body still hears the newest entry (the rim bounds what is taken out as intent, never what is perceived).
+        Each vector is counted once per refusal, however many pulses it waits.
+        """
+        c, reader, newest = self._conduit_counts, self._conduit, None
+        c["passes_refused"] += 1
+        seen = self._refused_to if self._refused_to is not None and self._refused_to >= start else start
+        tally = {k: 0 for k in c}
+        for frame in reader.frames(seen):
+            if getattr(frame.entry, "entry_type", None) == _ENTRY_TOPOLOGY:
+                newest = frame.entry
+                try:
+                    c["vectors_refused"] += len(fired_vectors(frame.entry, None, tally))
+                except Exception:  # noqa: BLE001 -- not counted here: it is named when the entry is taken in
+                    pass
+            self._refused_to = frame.end
+            if self._shutdown_event.is_set() or time.monotonic() >= until:
+                break
+        self._say(logging.ERROR, "rim", "Cricket rim NOT WHOLE: %s. Nothing of the mind's conduit is deposited; the vectors stay in "
+                  "the file, not acknowledged (%d waiting because of this so far)", broken, c["vectors_refused"])
+        if newest is not None:
+            self._offer_to_the_body(newest)
+
+    def _offer_to_the_body(self, entry: Any) -> None:
+        """Hand the newest entry to the proto socket for its encoder, if a body is there."""
+        manager = getattr(self._engine, "_socket_manager", None)
+        sock = manager.get_socket("elmer:proto_unibrain") if manager is not None else None
+        if sock is None:
+            self._conduit_counts["passes_without_a_body"] += 1   # a state, not a loss: the vectors were taken in all the same
+            return
+        sock.offer_entry(entry)
+
+    def _rim_problem(self) -> Optional[str]:
+        """None when every entry of the rim file is in Elmer's ONE substrate instance as a frozen node, else what is wrong.
+
+        Identity, not number: each entry's own key (the vendored seeding's: _normalize, then _hash_embedding) must have a
+        node flagged constitutional. Read under the ecosystem's own operation lock.
         """
         try:
-            manager = getattr(self._engine, "_socket_manager", None)
-            sock = manager.get_socket("elmer:proto_unibrain") if manager is not None else None
-            take = getattr(sock, "take_fired_embeddings", None)
-            events = take() if take is not None else []
-            if not events:
-                return []
-            seeded = self._rim_nodes_seeded()
-            if seeded != _RIM_ENTRIES_REQUIRED:
-                # The rim is not whole: nothing is put into a substrate that a bucket could later be dipped into without it.
-                self._river_refused_rim_incomplete += len(events)
-                logger.error("Cricket rim NOT WHOLE: %d of %d entries are seeded in Elmer's substrate. %d "
-                             "fired-node vectors of the mind's conduit were NOT deposited (%d refused so far)",
-                             seeded, _RIM_ENTRIES_REQUIRED, len(events), self._river_refused_rim_incomplete)
-                return []
-            return events
+            entries = self._engine._load_constitutional_embeddings()
+            if len(entries) != _RIM_ENTRIES_REQUIRED:
+                return "the rim file gives %d entries, not %d" % (len(entries), _RIM_ENTRIES_REQUIRED)
+            eco = self._engine._ecosystem
+            with eco._ops_lock:
+                ng = eco._ng
+                frozen = {n.embedding_hash for n in ng.list_nodes(with_embedding=False) if n.constitutional}
+                missing = [e for e in entries if e.get("embedding") is None
+                           or ng._hash_embedding(ng._normalize(np.array(e["embedding"], dtype=np.float32))) not in frozen]
+            if missing:
+                return "%d of its %d entries are not seeded as frozen nodes (the first: category %s)" % (
+                    len(missing), len(entries), missing[0].get("category"))
+            return None
         except Exception as exc:
-            self._river_take_failures += 1
-            logger.warning("Mind conduit: the fired-node vectors could not be taken from the proto socket (%s); "
-                           "%d such failures so far", exc, self._river_take_failures)
-            return []
-
-    def _rim_nodes_seeded(self) -> int:
-        """How many rim (constitutional) nodes Elmer's ONE substrate instance holds right now. -1 = it cannot be told."""
-        try:
-            eco = getattr(self._engine, "_ecosystem", None)
-            ng = getattr(eco, "_ng", None)
-            return sum(1 for n in ng.list_nodes(with_embedding=False) if getattr(n, "constitutional", False))
-        except Exception:
-            return -1
+            return "it could not be inspected (%s: %s)" % (type(exc).__name__, exc)
 
     def _conduit_status(self) -> Dict[str, Any]:
-        """Counts only: what was taken off the mind's conduit and what the River intake did with events."""
+        """Counts only: what was read off the mind's conduit, what became of it, and what the River intake did with events."""
         out: Dict[str, Any] = {
             "events_seen": self._river_events_seen,
             "embeddings_deposited": self._river_events_deposited,
-            "deposits_constitutional": self._river_events_constitutional,
+            "deposits_that_hit_the_rim": self._river_events_constitutional,
             "events_without_embedding": self._river_events_no_embedding,
-            "failures": self._river_events_failed,
-            "take_failures": self._river_take_failures,
-            "refused_rim_incomplete": self._river_refused_rim_incomplete,
-            "rim_nodes_seeded": self._rim_nodes_seeded(),
-            "rim_nodes_required": _RIM_ENTRIES_REQUIRED,
+            "events_not_taken_in": self._river_events_failed,
+            "pulse_errors": self._pulse_errors,
+            "rim": self._rim_problem() or "whole",
         }
+        out.update(self._conduit_counts)
+        out.update(self._conduit.status())
         try:
             manager = getattr(self._engine, "_socket_manager", None)
             sock = manager.get_socket("elmer:proto_unibrain") if manager is not None else None
-            status = getattr(sock, "conduit_status", None)
-            if status is not None:
-                out.update(status())
+            if sock is not None:
+                out.update(sock.encoder_status())
         except Exception as exc:
             out["socket_status_error"] = type(exc).__name__
         return out
 
-    def _on_river_events(self, events: list) -> None:
+    def _on_river_events(self, events: list) -> list:
         """Absorb raw River topology into Elmer's substrate. Restores #154.
 
         Law 7: BTF event embeddings are raw experience from peer module deposits.
         Record directly — no sensory pipeline classification before deposit.
         Events without embeddings are skipped (hash fallback is not a substitute
         for a missing raw signal — would deposit noise, not experience).
+
+        Returns the events that were NOT taken in (none of their effect reached the substrate); [] = all were.
         """
-        if not self._started or not events:
-            return
+        if not events:
+            return []
         eco = getattr(self._engine, '_ecosystem', None)
-        if eco is None:
-            return
+        if not self._started or eco is None:
+            self._river_events_failed += len(events)
+            self._say(logging.ERROR, "no_substrate", "River intake: %d events were not taken in: %s; %d so far", len(events),
+                      "Elmer is not started" if not self._started else "there is no substrate instance", self._river_events_failed)
+            return list(events)
+        left = []
         for event in events:
             try:
                 # Handle typed BTF objects and legacy dicts
@@ -638,6 +804,8 @@ class ElmerHook(OpenClawAdapter):
                 self._river_events_seen += 1
                 if emb is None or not len(emb):
                     self._river_events_no_embedding += 1
+                    self._say(logging.WARNING, "no_embedding", "River intake: an event without an embedding was skipped; %d so far",
+                              self._river_events_no_embedding)
                     continue
                 target_id = (event.get('target_id', 'river:event') if isinstance(event, dict)
                              else getattr(event, 'target_id', 'river:event'))
@@ -648,15 +816,20 @@ class ElmerHook(OpenClawAdapter):
                     target_id=target_id,
                     success=success,
                 )
-                self._river_events_deposited += 1
-                # A deposit that landed on a rim node: the vendored NG-Lite learned nothing from it. Counted only:
-                # no `violation:` deposit and no arousal write from this path (addendum 2.4).
-                if isinstance(result, dict) and result.get("constitutional"):
+                if not result:
+                    raise RuntimeError("the substrate returned nothing: no deposit was made")
+                # A deposit that landed on a rim node: the vendored NG-Lite learned nothing from it. Counted apart, never
+                # as deposited: no `violation:` deposit and no arousal write from this path (addendum 2.4).
+                if result.get("constitutional"):
                     self._river_events_constitutional += 1
+                else:
+                    self._river_events_deposited += 1
             except Exception as exc:
+                left.append(event)
                 self._river_events_failed += 1
-                logger.warning("River event absorption error: %s (%d failures so far)",
-                               exc, self._river_events_failed)
+                self._say(logging.ERROR, "absorb", "River event absorption error: %s (%d failures so far)",
+                          exc, self._river_events_failed)
+        return left
 
     def on_conversation_started(self):
         """Mode swap: shorter pulse interval during active conversation."""
@@ -730,6 +903,13 @@ class ElmerHook(OpenClawAdapter):
     def stop(self) -> None:
         """Stop the engine, pulse loop, and save state."""
         self._shutdown_event.set()
+        # The pulse ends before anything it uses is taken down. An entry in hand is finished; the rest stays in the file.
+        pulse = getattr(self, "_pulse_thread", None)
+        if pulse is not None and pulse.is_alive() and pulse is not threading.current_thread():
+            pulse.join(timeout=_STOP_WAIT_S)
+            if pulse.is_alive():
+                logger.error("Elmer: the pulse did not end within %.0f s of the stop; the engine is stopped under it (what it "
+                             "had not acknowledged is read again at the next start)", _STOP_WAIT_S)
         if not self._started:
             return
         self._engine.stop()
