@@ -27,6 +27,12 @@ EVERY BYTE PASSED OVER IS NAMED, with its place. A frame is checked here (magic,
 decodes it, because the wheel's reader passes over damage without a word.
 
 # ---- Changelog ----
+# [2026-12-30 14:05] DudeMan CC (laptop; brief conduit1229 addendum 23; outside review 5: H2, M1, M2)
+#   What: Say keeps what it holds back, counted with its first and last place, until a line of that kind carries it (or owed() does); damage is an ERROR.
+#   DECLARED: (ii) the wheel cuts a last frame over its cap as torn, also one this reader has acknowledged, and may put one of the same length there. No such
+#         frame is written while the cap is at or above the conduit's bound, and the writer does not arm otherwise (ng_topology_delta._cap_problem).
+#         (jj) a cut of the wheel's whose sync failed is announced as "nothing truncated": a silent loss until the wheel is repaired at its source,
+#         which comes before this work lands. This reader does not read the wheel's .damaged file (LAW 4).
 # [2026-12-30 10:15] DudeMan CC (laptop; brief conduit1229 addendum 22; outside review 4: H2, M2)
 #   What: (1) a frame with a version or type byte the wheel does not know is damage, as it is for the wheel's own tail repair: this reader no longer
 #         acknowledges a tail that the next writer's first append cuts off and replaces, perhaps by a frame of the same length.
@@ -94,16 +100,32 @@ class EntryFault(ValueError):
 
 
 class Say:
-    """At once the first time a kind happens, then at most one line a minute for it. The counts are exact either way."""
+    """At once the first time a kind happens, then at most one line a minute for it. What is held back is counted, with its first and last place
+    (`at`; the time of day when there is none), until the next line of its kind, or owed(), carries it: no count outlives its line."""
+
+    MORE = "; %d more of this kind since the last line, the first at %s, the last at %s"
 
     def __init__(self, log: logging.Logger):
-        self._log, self._seen = log, {}
+        self._log, self._seen, self._held = log, {}, {}
 
-    def __call__(self, level: int, kind: str, msg: str, *args: Any) -> None:
-        now = time.monotonic()
+    def __call__(self, level: int, kind: str, msg: str, *args: Any, at: Any = None) -> None:
+        now, at = time.monotonic(), time.strftime("%H:%M:%S") if at is None else at
         if now - self._seen.get(kind, -1e18) >= _SAY_EVERY_S:
             self._seen[kind] = now
-            self._log.log(level, msg, *args)
+            more = self._held.pop(kind, None)
+            self._log.log(level, msg + ("" if more is None else self.MORE % more[1:]), *args)
+        else:
+            h = self._held.get(kind) or (level, 0, at, at)
+            self._held[kind] = (max(level, h[0]), h[1] + 1, h[2], at)
+
+    def owed(self, now: bool = False) -> None:
+        """Say what is still held back of each kind whose quiet minute is over; `now` = of every kind (the end of the process)."""
+        for kind in list(self._held):
+            if now or time.monotonic() - self._seen.get(kind, -1e18) >= _SAY_EVERY_S:
+                self._seen[kind] = time.monotonic()
+                level, *more = self._held.pop(kind, (0,))        # the stop and a pulse that would not end may both be here
+                if more:
+                    self._log.log(level, "Elmer: \"%s\"" + self.MORE, kind, *more)
 
 
 def fired_vectors(entry: Any, dim: Optional[int], tally: Dict[str, int]) -> List[np.ndarray]:
@@ -294,9 +316,9 @@ class MindConduitReader:
         args = ("Mind conduit: %d bytes at %d were passed over: %s; %d such places, %d bytes so far%s", n, frame.start,
                 self.PASSED[frame.what], self.counts[frame.what], self.counts["bytes_passed_over"], "; this tail is being cut" if frame.tail else "")
         if frame.tail:
-            logger.warning(*args)                        # every time: after the cut nothing else tells of it (at most one a pass)
+            logger.error(*args)                          # every time: after the cut nothing else tells of it (at most one a pass)
         else:
-            self._say(logging.WARNING, frame.what, *args)
+            self._say(logging.ERROR, frame.what, *args, at=frame.start)
 
     def finish(self) -> bool:
         """Empty the file, if all of it was read and nothing was appended since. True = it was emptied."""

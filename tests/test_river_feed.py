@@ -3,6 +3,7 @@ Tests for protoUniBrain's River feed (the Commons bucket), its ET_TRACTS_DIR-sco
 ELMER_WORKSPACE_DIR-scoped instance files (#1075 / #1079).
 
 # ---- Changelog ----
+# [2026-12-30 14:07] DudeMan CC (laptop; brief conduit1229 addendum 23; outside review 5) -- the real wheel's repair while a pass is open; no count outlives its line
 # [2026-12-30 10:18] DudeMan CC (laptop; brief conduit1229 addendum 22; outside review 4 H2) -- the real wheel's tail repair and this reader judge a header alike
 # [2026-12-30 05:25] DudeMan CC (laptop; brief conduit1229 addendum 21; outside review 3) -- an append behind a damaged tail; the tail is said each time
 # [2026-12-30 02:13] DudeMan CC (laptop; brief conduit1229 addendum 20) -- one handle a pass, the file by device and inode, the cursor at zero before
@@ -380,6 +381,41 @@ def test_a_tail_the_wheel_will_replace_by_a_frame_of_its_length_is_never_acknowl
     r = r if same_life else MindConduitReader()
     assert _steps(_all(r)) == [3], "the new entry is read, not cut away with the old tail"
     assert os.path.getsize(tract) == 0
+
+
+@pytest.mark.parametrize("byte,value", [(2, 9), (3, 9), (30, 255)], ids=["version", "type", "checksum"])
+def test_the_real_wheel_replaces_the_tail_while_the_pass_is_open(conduit, byte, value):
+    """The reader has met the damaged tail and is about to empty the file; a new writer cuts it and puts a frame of its length there."""
+    write, tract, cursor = conduit
+    write(1), write(2)
+    size = os.path.getsize(tract)
+    _corrupt(tract, size // 2 + byte, bytes([value]))
+    r = MindConduitReader()
+    r.begin()
+    for f in r.frames():
+        r.ack(f)
+    assert "TORN TAIL repaired" in _a_new_writer(tract, 3) and os.path.getsize(tract) == size, "the same length, the same file"
+    assert r.finish() is False and os.path.getsize(tract) == size
+    r.close()
+    assert _steps(_all(r)) == [3] and os.path.getsize(tract) == 0
+
+
+def test_the_second_damaged_place_of_a_minute_gets_its_line(conduit, caplog):
+    """Review 5 M2: the line had the first count; the second place was counted and never said."""
+    write, tract, cursor = conduit
+    for t in range(1, 6):
+        write(t)
+    one = os.path.getsize(tract) // 5
+    for i in (1, 3):
+        _corrupt(tract, one * i + 40, b"\xff\xff")
+    r = MindConduitReader()
+    with caplog.at_level("ERROR", logger="elmer.mind_conduit"):
+        assert _steps(_all(r)) == [1, 3, 5] and r.counts["frames_damaged"] == 2
+        r._say.owed()
+        assert len(caplog.records) == 1 and "at %d were passed over" % one in caplog.text, "the quiet minute"
+        r._say._seen["frames_damaged"] -= 60
+        r._say.owed(), r._say.owed()
+    assert len(caplog.records) == 2 and "1 more of this kind since the last line, the first at %d, the last at %d" % (one * 3, one * 3) in caplog.text
 
 
 @pytest.mark.parametrize("byte,value", [(2, 0), (2, 1), (2, 2), (3, 0), (3, 1), (3, 2), (3, 3), (3, 4), (3, 255)])

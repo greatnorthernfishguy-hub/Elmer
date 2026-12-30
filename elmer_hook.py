@@ -19,6 +19,12 @@ stats() / health():
     and autonomic state.
 
 # ---- Changelog ----
+# [2026-12-30 14:05] DudeMan CC (laptop; brief conduit1229 addendum 23; outside review 5: M2, M3) -- an absent substrate is never a refusal; no count outlives its line
+#   What: (1) When the intake finds no substrate (none at all, or the ecosystem's empty answer) after the pass had begun, that is Elmer's own failure: the entry
+#             stalls whole, nothing is acknowledged. It was passed as "the intake refuses these vectors".
+#         (2) A pass that takes nothing because the rim is not whole or there is no substrate has an age like every other stall (stalled_for_s).
+#         (3) What a quiet minute holds back is said at the end of a later pulse, or at the stop, with its count and its first and last place.
+#   How:  a count the intake keeps, compared before and after; the one place that keeps the age; Say.owed().
 # [2026-12-30 10:16] DudeMan CC (laptop; brief conduit1229 addendum 22; the architect's ruling G; outside review 4: M2, M5) -- an entry the intake refuses is passed
 #   What: (1) Josh, 2026-12-30: when the intake refuses checked vectors of an entry, the entry and those vectors are counted under their own names, said at
 #             ERROR with the place, and the entry is PASSED. No second offer, no record of which were taken. (It stalled everything.)
@@ -516,6 +522,12 @@ class ElmerHook(OpenClawAdapter):
         self._take_in_conduit()
         # What Elmer learned goes to disk: a task of its own, outside the conduit's share of the time, whatever it was learned from.
         self._save_own_substrate()
+        self._owed()
+
+    def _owed(self, now: bool = False) -> None:
+        """What the quiet minutes held back, of this hook's lines and of its reader's."""
+        for say in (self._say, self._conduit._say):
+            say.owed(now)
 
     def _bucket_commons_substrate(self) -> None:
         """Bucket NG substrate metrics from the Commons → _commons_substrate_novelty EWMA.
@@ -600,6 +612,7 @@ class ElmerHook(OpenClawAdapter):
         self._river_events_constitutional = 0 # of those, that landed on a rim node (nothing learned; not a deposit)
         self._river_events_no_embedding = 0   # events that carried no vector (skipped)
         self._river_events_failed = 0         # events not taken in (ERROR)
+        self._river_events_no_substrate = 0   # of those, because there was no substrate to take them in
         self._pulse_errors = 0                # pulse cycles that raised (ERROR)
         self._say = Say(logger)               # at once, then one line a minute per kind
         self._conduit = MindConduitReader()   # the one reader of the mind's conduit (this pulse's thread only)
@@ -625,6 +638,8 @@ class ElmerHook(OpenClawAdapter):
             if broken is not None:
                 newest = self._only_hear(until, broken)
                 return
+            if self._stall is not None and self._stall["place"] == "the rim":
+                self._stall = None
             self._heard = 0
             for frame in reader.frames():
                 if self._shutdown_event.is_set():
@@ -663,7 +678,7 @@ class ElmerHook(OpenClawAdapter):
         if getattr(frame.entry, "entry_type", None) != _ENTRY_TOPOLOGY:
             reader.counts["entries_of_another_type"] += 1
             self._say(logging.WARNING, "other_type", "Mind conduit: an entry of another type at %d was passed; %d so far",
-                      frame.start, reader.counts["entries_of_another_type"])
+                      frame.start, reader.counts["entries_of_another_type"], at=frame.start)
             return reader.ack(frame)
         if self._stall is not None and self._stall["place"] == (frame.start, frame.entry.timestamp) and self._stall["left"] is not None:
             events = self._stall["left"]                # all of it again, but not unpacked and counted again
@@ -673,35 +688,42 @@ class ElmerHook(OpenClawAdapter):
             except EntryFault as exc:
                 c["entries_not_unpackable"] += 1
                 self._say(logging.ERROR, "unpack", "Mind conduit: the entry at %d is whole but cannot be unpacked (%s): passed; %d so "
-                          "far", frame.start, exc, c["entries_not_unpackable"])
+                          "far", frame.start, exc, c["entries_not_unpackable"], at=frame.start)
                 return reader.ack(frame)
             except Exception as exc:
                 return self._refused_by_the_intake(frame, None, "this reader cannot read it (%s: %s)" % (type(exc).__name__, exc))
         if not reader.hold(frame):
             return False
+        none_before = self._river_events_no_substrate
         try:
             left = self._on_river_events(events)
         except Exception as exc:
             return self._refused_by_the_intake(frame, events, "the intake failed as a whole (%s: %s)" % (type(exc).__name__, exc))
+        if self._river_events_no_substrate > none_before:       # not a refusal: nobody was there to refuse
+            return self._refused_by_the_intake(frame, events, "there was no substrate to take it in")
         if left:                                        # the architect's ruling of 2026-12-30: counted, said, passed
             c["entries_refused_by_the_intake"] += 1
             c["vectors_refused_by_the_intake"] += len(left)
             self._say(logging.ERROR, "refused", "Mind conduit: the entry at %d: the intake refuses %d of its %d checked vectors: passed; %d entries, %d "
-                      "vectors so far", frame.start, len(left), len(events), c["entries_refused_by_the_intake"], c["vectors_refused_by_the_intake"])
+                      "vectors so far", frame.start, len(left), len(events), c["entries_refused_by_the_intake"], c["vectors_refused_by_the_intake"], at=frame.start)
         return reader.ack(frame)
 
     def _refused_by_the_intake(self, frame: Any, left: Optional[list], why: str) -> bool:
         """This reader's own failure, not the entry's and not a refusal of single vectors (those are passed, see _take_in_frame): it cannot
-        read the entry (left None), or the intake failed as a whole (left = all its vectors). Nothing is passed and nothing
-        moves; Elmer stays deaf and says since when; the whole entry is offered again at the next pulse.
+        read the entry (left None), the intake failed as a whole, or there was no substrate (left = all its vectors). Nothing is passed and
+        nothing moves; Elmer stays deaf and says since when; the whole entry is offered again at the next pulse.
         """
-        place = (frame.start, getattr(frame.entry, "timestamp", None))
-        since = self._stall["since"] if self._stall is not None and self._stall["place"] == place else time.monotonic()
-        self._stall = {"place": place, "left": left, "since": since}
+        age = self._stalled((frame.start, getattr(frame.entry, "timestamp", None)), left)
         self._conduit_counts["passes_stalled"] += 1
         self._say(logging.ERROR, "stall", "Mind conduit: the entry at %d: %s; nothing is taken in from here on, for %.0f s now",
-                  frame.start, why, time.monotonic() - since)
+                  frame.start, why, age, at=frame.start)
         return False
+
+    def _stalled(self, place: Any, left: Optional[list] = None) -> float:
+        """Nothing is taken in, at this place: since when, in seconds."""
+        since = self._stall["since"] if self._stall is not None and self._stall["place"] == place else time.monotonic()
+        self._stall = {"place": place, "left": left, "since": since}
+        return time.monotonic() - since
 
     def _vectors_of(self, frame: Any) -> list:
         """The entry's vectors as River events, in firing order: no target, no label, no success: the entry carries none."""
@@ -716,7 +738,7 @@ class ElmerHook(OpenClawAdapter):
         for key, text in _NOT_DEPOSITABLE.items():
             if c[key] > before[key]:
                 self._say(logging.ERROR if key == "vectors_unusable" else logging.WARNING, key, "Mind conduit: %d %s on the entry at %d; "
-                          "%d so far", c[key] - before[key], text, frame.start, c[key])
+                          "%d so far", c[key] - before[key], text, frame.start, c[key], at=frame.start)
         return [{"embedding": v} for v in vectors]
 
     def _only_hear(self, until: float, broken: str) -> Any:
@@ -724,7 +746,7 @@ class ElmerHook(OpenClawAdapter):
         the rim bounds what is taken out as intent, never what is perceived."""
         self._conduit_counts["passes_refused"] += 1
         self._say(logging.ERROR, "rim", "Mind conduit: NOTHING is taken in: the Cricket rim is not whole: %s. It stays in the file (%d "
-                  "passes so far)", broken, self._conduit_counts["passes_refused"])
+                  "passes so far, for %.0f s now)", broken, self._conduit_counts["passes_refused"], self._stalled("the rim"))
         newest = None
         for frame in self._conduit.frames(max(self._heard, self._conduit.position)):
             if getattr(frame.entry, "entry_type", None) == _ENTRY_TOPOLOGY:
@@ -838,6 +860,7 @@ class ElmerHook(OpenClawAdapter):
             "deposits_that_hit_the_rim": self._river_events_constitutional,
             "events_without_embedding": self._river_events_no_embedding,
             "events_not_taken_in": self._river_events_failed,
+            "events_without_a_substrate": self._river_events_no_substrate,
             "pulse_errors": self._pulse_errors,
             "rim": self._rim_problem() or "whole",
         }
@@ -869,6 +892,7 @@ class ElmerHook(OpenClawAdapter):
         eco = getattr(self._engine, '_ecosystem', None)
         if not self._started or eco is None:
             self._river_events_failed += len(events)
+            self._river_events_no_substrate += len(events)
             self._say(logging.ERROR, "no_substrate", "River intake: %d events were not taken in: %s; %d so far", len(events),
                       "Elmer is not started" if not self._started else "there is no substrate instance", self._river_events_failed)
             return list(events)
@@ -901,6 +925,7 @@ class ElmerHook(OpenClawAdapter):
                 if not result:                  # the ecosystem's own answer when it holds no NG-Lite: no deposit was made
                     left.append(event)
                     self._river_events_failed += 1
+                    self._river_events_no_substrate += 1
                     self._say(logging.ERROR, "no_ng", "River intake: the ecosystem holds no substrate: an event was not taken in; "
                               "%d so far", self._river_events_failed)
                     continue
@@ -994,6 +1019,12 @@ class ElmerHook(OpenClawAdapter):
         Saving is not tearing down. A worker that has not ended keeps everything it uses: nothing is unloaded, unhooked or
         written under it (addendum 20 G); the process's exit ends it.
         """
+        try:
+            return self._stop(tear_down)
+        finally:
+            self._owed(now=True)
+
+    def _stop(self, tear_down: bool) -> bool:
         self._shutdown_event.set()
         deadline = time.monotonic() + _STOP_WAIT_S
         alive = []

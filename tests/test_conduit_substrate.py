@@ -3,6 +3,7 @@ Tests: the mind's fired-node vectors, read off its conduit, reach Elmer's ONE ex
 Elmer's existing River intake, behind the Cricket rim (brief conduit1229, Executive addenda 3, 6 and 7).
 
 # ---- Changelog ----
+# [2026-12-30 14:07] DudeMan CC (laptop; brief conduit1229 addendum 23; outside review 5: M2, M3) -- two refused entries in one minute; a substrate that goes during the pass
 # [2026-12-30 10:18] DudeMan CC (laptop; brief conduit1229 addendum 22) -- the architect's ruling: refused vectors are counted, said, and the entry passed; the two
 #   failures of the reader itself still move nothing
 # [2026-12-30 05:25] DudeMan CC (laptop; brief conduit1229 addendum 21; outside review 3) -- one guarded save through the stop; a reader's own failure moves
@@ -304,6 +305,75 @@ def test_an_entry_the_intake_refuses_is_counted_said_and_passed(rig, monkeypatch
     assert (st["entries_refused_by_the_intake"], st["vectors_refused_by_the_intake"]) == (1, refused)
     said = [r for r in caplog.records if "the entry at %d: the intake refuses %d of its 3 checked vectors: passed" % (before, refused) in r.getMessage()]
     assert len(said) == 1 and said[0].levelno == logging.ERROR
+
+
+def test_two_refused_entries_in_one_minute_are_both_counted_and_the_line_carries_both(rig, monkeypatch, caplog):
+    """Review 5 M3: the second moved the cursor and no line ever told of it."""
+    write, _sock, eco, hook, calls = rig
+    at = []
+    for t in range(1, 4):
+        at.append(os.path.getsize(write.tract) if t > 1 else 0)
+        write(t, [_far(t)])
+    monkeypatch.setattr(eco, "record_outcome", lambda **kw: 1 / 0)
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        hook._pulse_cycle()
+        said = lambda: [r.getMessage() for r in caplog.records if "refuse" in r.getMessage()]        # noqa: E731
+        assert len(said()) == 1 and "the entry at 0:" in said()[0]
+        hook._say._seen["refused"] -= 60
+        hook._pulse_cycle()                                     # a pulse with nothing new to say
+        assert len(said()) == 2 and "2 more of this kind since the last line, the first at %d, the last at %d" % (at[1], at[2]) in said()[1]
+    assert hook._conduit_status()["entries_refused_by_the_intake"] == 3 and os.path.getsize(write.tract) == 0
+
+
+def test_the_stop_says_what_a_quiet_minute_held_back(rig, monkeypatch, caplog):
+    write, _sock, eco, hook, _calls = rig
+    write(1, [_far(1)]), write(2, [_far(2)])
+    monkeypatch.setattr(eco, "record_outcome", lambda **kw: 1 / 0)
+    hook._pulse_cycle()
+    hook._engine = _engine(eco)
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        hook.stop()
+    assert '"refused"; 1 more of this kind since the last line' in caplog.text
+
+
+@pytest.mark.parametrize("how", ["the ecosystem's empty answer", "no substrate instance", "in the middle of an entry"])
+def test_a_substrate_that_goes_during_the_pass_is_no_refusal(rig, monkeypatch, caplog, how):
+    """Review 5 M3: the preflight had found it whole; the intake then answered for nobody, and the entry was passed as refused."""
+    write, _sock, eco, hook, calls = rig
+    write(1, [_far(1), _far(2)])
+    size, spied = os.path.getsize(write.tract), eco.record_outcome
+
+    def gone(**kw):
+        return spied(**kw) if how == "in the middle of an entry" and not calls else {}
+    with monkeypatch.context() as m, caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        m.setattr(eco, "record_outcome", gone)
+        if how == "no substrate instance":
+            m.setattr(hook, "_vectors_of", lambda f, _r=hook._vectors_of: (_r(f), setattr(hook._engine, "_ecosystem", None))[0])
+        hook._take_in_conduit()
+        hook._engine._ecosystem = eco
+    st = hook._conduit_status()
+    assert os.path.getsize(write.tract) == size and hook._conduit.position == 0 and st["entries_refused_by_the_intake"] == 0
+    assert st["passes_stalled"] == 1 and st["stalled_for_s"] is not None and st["events_without_a_substrate"] >= 1 and "there was no substrate to take it in" in caplog.text
+    n = len(calls)
+    hook._pulse_cycle()
+    assert len(calls) == n + 2 and os.path.getsize(write.tract) == 0 and hook._conduit_status()["stalled_for_s"] is None, "the whole entry is offered again"
+
+
+def test_a_pass_that_may_take_nothing_has_an_age_too(rig, monkeypatch, caplog):
+    write, _sock, eco, hook, calls = rig
+    write(1, [_far(1)])
+    ng, eco._ng = eco._ng, None
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        hook._take_in_conduit()
+        hook._stall["since"] -= 100
+        hook._take_in_conduit()
+    assert hook._stall["place"] == "the rim" and 100 <= hook._conduit_status()["stalled_for_s"] < 110 and calls == []
+    eco._ng = ng
+    with open(write.tract, "r+b") as f:
+        f.truncate(0)                                           # whole again, and nothing there to take in
+        f.write(b"BT")
+    hook._take_in_conduit()
+    assert hook._conduit_status()["stalled_for_s"] is None
 
 
 @pytest.mark.parametrize("what", ["no memory", "no memory for a vector", "no unpacker", "no object of the wheel", "the wheel raises", "the intake as a whole"])
