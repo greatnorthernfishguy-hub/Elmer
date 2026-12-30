@@ -9,6 +9,12 @@ Runs alongside the frozen BrainSocket. The frozen one is the stable
 reference. This one is alive and learning.
 
 # ---- Changelog ----
+# [2026-12-29 17:01] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 addendum 9 point 3) -- the Python
+#   frame-magic scan is REMOVED from _read_river_delta()
+#   What: the mid-file `data.find(b"TB")` scan before the wheel's reader is gone.
+#   Why:  the wheel's TractReader finds the next frame by itself, so the scan was code with no job: a deliberate
+#         breaking of it (the magic looked for the wrong way round) was caught by no test.
+#   How:  the bytes read from the cursor are handed to ng_tract.TractReader as they are.
 # [2026-12-29 15:08] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 addenda 6 + 7) -- the conduit's fired-node
 #   vectors are held for Elmer's existing River intake
 #   What: _read_river_delta() also unpacks the eighth field of EVERY topology entry it reads (fired_node_embeddings, one
@@ -1128,12 +1134,6 @@ class ProtoUniBrainSocket(ElmerSocket):
                     fcntl.flock(f.fileno(), fcntl.LOCK_UN)
             if not data:
                 return None
-
-            # Mid-file: scan forward to the first BTF entry (magic: TB = 0x54, 0x42)
-            if offset > 0:
-                magic_pos = data.find(b"TB")
-                if magic_pos > 0:
-                    data = data[magic_pos:]
 
             newest = None
             topo_count = 0
