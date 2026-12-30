@@ -19,6 +19,12 @@ stats() / health():
     and autonomic state.
 
 # ---- Changelog ----
+# [2026-12-29 18:56] DudeMan CC (laptop; brief conduit1229 addendum 14) -- a switch for the start-up updater: ELMER_AUTO_UPDATE
+#   What: 0 / false / no / off = ng_updater is not imported and not called, and one INFO line says so. Unset or any
+#         other value = exactly as before (the updater runs; live keeps it).
+#   Why:  Josh, 2026-12-29: "Elmer's updater doesn't need to be on in a test environment... We want it in live, and
+#         don't need it in runs". In test runs it copied older vendored files over the worktree's own, twice.
+#   How:  one read of the environment at the one call site. ng_updater.py is not touched (LAW 2).
 # [2026-12-29 17:16] DudeMan CC (laptop; brief conduit1229 addendum 12) -- words only: Elmer's NG-Lite instance is Elmer's
 #   SUBSTRATE (the deposit goes in and it works it); the BUCKET is the scoop taken out (get_context).
 # [2026-12-29 15:08] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 addenda 6 + 7) -- the mind's fired-node
@@ -175,13 +181,20 @@ stats() / health():
 
 from __future__ import annotations
 
-# Auto-update on startup — pull latest code + sync vendored files
-try:
-    from ng_updater import auto_update; auto_update()
-except Exception:
-    pass  # Never prevent module startup
-
 import logging
+import os
+
+# Auto-update on startup — pull latest code + sync vendored files.
+# ON unless ELMER_AUTO_UPDATE is 0 / false / no / off (tests and runs: tests/conftest.py sets it off).
+if os.environ.get("ELMER_AUTO_UPDATE", "").strip().lower() in ("0", "false", "no", "off"):
+    logging.getLogger("elmer.hook").info(
+        "ng_updater skipped: ELMER_AUTO_UPDATE is off (no pull, no vendored-file sync)")
+else:
+    try:
+        from ng_updater import auto_update; auto_update()
+    except Exception:
+        pass  # Never prevent module startup
+
 import threading
 import time
 from typing import Any, Dict, Optional

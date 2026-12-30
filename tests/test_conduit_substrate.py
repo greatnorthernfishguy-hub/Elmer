@@ -3,6 +3,8 @@ Tests: the mind's fired-node vectors, read off its conduit, reach Elmer's ONE ex
 Elmer's existing River intake, behind the Cricket rim (brief conduit1229, Executive addenda 3, 6 and 7).
 
 # ---- Changelog ----
+# [2026-12-29 18:56] DudeMan CC (laptop; brief conduit1229 addendum 14) -- the file's own ng_updater stand-in is removed: tests/conftest.py's
+#   switch (ELMER_AUTO_UPDATE=off) does that job for every test file.
 # [2026-12-29 17:16] DudeMan CC (laptop; brief conduit1229 addendum 12) -- words only: Elmer's NG-Lite instance is Elmer's
 #   SUBSTRATE (the deposit goes in and it works it); the BUCKET is the scoop taken out (get_context).
 # [2026-12-29 15:08] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 addenda 6 + 7) -- created
@@ -13,8 +15,7 @@ Elmer's existing River intake, behind the Cricket rim (brief conduit1229, Execut
 #         violation deposit; loud failures with counts.
 #   Why:  the Executive's addenda 3, 6 and 7.
 #   How:  the real ng_tract wheel, the real vendored NGEcosystem / NG-Lite and the real rim file; a made-up HOME and
-#         tracts root. `ng_updater` is replaced by a stand-in BEFORE elmer_hook is imported, because importing
-#         elmer_hook runs auto_update(), which copies vendored files over the worktree's own from another checkout.
+#         tracts root. The start-up updater is off (ELMER_AUTO_UPDATE, tests/conftest.py).
 #         The hook object is made without __init__ (no model, no threads): only the intake under test runs.
 # -------------------
 """
@@ -27,8 +28,6 @@ import types
 
 import numpy as np
 import pytest
-
-sys.modules["ng_updater"] = types.SimpleNamespace(auto_update=lambda: None)   # see How above
 
 import elmer_hook                                              # noqa: E402
 from elmer_hook import ElmerHook                               # noqa: E402
