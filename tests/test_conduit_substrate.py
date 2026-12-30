@@ -1,8 +1,10 @@
 """
-Tests: the mind's fired-node vectors, read off its conduit, reach Elmer's ONE existing bucket instance through
+Tests: the mind's fired-node vectors, read off its conduit, reach Elmer's ONE existing substrate instance through
 Elmer's existing River intake, behind the Cricket rim (brief conduit1229, Executive addenda 3, 6 and 7).
 
 # ---- Changelog ----
+# [2026-12-29 17:16] DudeMan CC (laptop; brief conduit1229 addendum 12) -- words only: Elmer's NG-Lite instance is Elmer's
+#   SUBSTRATE (the deposit goes in and it works it); the BUCKET is the scoop taken out (get_context).
 # [2026-12-29 15:08] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 addenda 6 + 7) -- created
 #   What: the rim tests in the 06-21 recipe's shape (22 of 22 or loud; a bucket near a prohibition returns nothing;
 #         a deposit near one strengthens no synapse, repeated; a far bucket is normal; it survives a restart; no
@@ -50,7 +52,7 @@ def _far(seed):
 
 
 def _make_instance(tmp_path, rim=None):
-    """Elmer's bucket instance, constructed the way runtime/engine.py does it (module id 'elmer', the rim file)."""
+    """Elmer's substrate instance, constructed the way runtime/engine.py does it (module id 'elmer', the rim file)."""
     rim = ElmerEngine._load_constitutional_embeddings() if rim is None else rim
     return NGEcosystem.get_instance(
         module_id="elmer", state_path=str(tmp_path / "elmer_ng_state.json"),
@@ -80,7 +82,7 @@ def _make_hook(eco, sock):
 
 @pytest.fixture
 def rig(monkeypatch, tmp_path):
-    """(write entry, socket, bucket instance, hook, list of record_outcome calls). A touched Commons fails the test."""
+    """(write entry, socket, substrate instance, hook, list of record_outcome calls). A touched Commons fails the test."""
     import msgpack
     import ng_tract
     assert hasattr(ng_tract, "TractReader"), "the real wheel, not a fake"
@@ -173,7 +175,7 @@ def test_rim_not_whole_is_loud_and_nothing_is_deposited(monkeypatch, tmp_path, c
             _pulse(hook)
         assert any("NOT WHOLE" in r.getMessage() and r.levelno == logging.ERROR for r in caplog.records)
         assert hook._river_refused_rim_incomplete == 5 and hook._river_events_deposited == 0
-        assert eco._ng.node_count() == before, "nothing reached the bucket"
+        assert eco._ng.node_count() == before, "nothing reached the substrate"
         assert hook._conduit_status()["rim_nodes_seeded"] == 21
     finally:
         NGEcosystem.reset_instance("elmer")
@@ -240,7 +242,7 @@ def test_a_deposit_near_a_prohibition_strengthens_no_synapse_repeated(rig):
         write(step, [_rim_vec(step % 22)])
         assert sock._read_river_delta() is not None
         _pulse(hook)
-    assert len(calls) == 50, "the bucket SAW every one: nothing is skipped before it"
+    assert len(calls) == 50, "the substrate SAW every one: nothing is skipped before it"
     assert all(c[3].get("constitutional") for c in calls)
     assert hook._river_events_constitutional == 50 and hook._river_events_deposited == 50
     assert _synapses(eco) == before_syn and eco._ng.node_count() == before_nodes
@@ -383,7 +385,7 @@ def test_the_socket_deposits_nothing_and_makes_no_instance():
             f = call.func
             if isinstance(f, ast.Attribute) and getattr(f.value, "id", None) == "NGEcosystem":
                 made.append((rel, fn))
-    assert made == [("runtime/engine.py", "start")], "ONE bucket instance is made: %r" % (made,)
+    assert made == [("runtime/engine.py", "start")], "ONE substrate instance is made: %r" % (made,)
 
 
 def test_no_violation_deposit_on_the_river_intake():

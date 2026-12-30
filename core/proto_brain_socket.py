@@ -9,6 +9,8 @@ Runs alongside the frozen BrainSocket. The frozen one is the stable
 reference. This one is alive and learning.
 
 # ---- Changelog ----
+# [2026-12-29 17:16] DudeMan CC (laptop; brief conduit1229 addendum 12) -- words only: Elmer's NG-Lite instance is Elmer's
+#   SUBSTRATE (the deposit goes in and it works it); the BUCKET is the scoop taken out (get_context).
 # [2026-12-29 17:01] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 addendum 9 point 3) -- the Python
 #   frame-magic scan is REMOVED from _read_river_delta()
 #   What: the mid-file `data.find(b"TB")` scan before the wheel's reader is gone.
@@ -23,9 +25,9 @@ reference. This one is alive and learning.
 #         invented). Counts: _river_fired_nodes, _river_embeddings_held_total, _river_embeddings_missing (WARN, counted),
 #         _river_entries_undecoded (WARN, counted), _river_entries_without_field.
 #   Why:  the Executive's addenda 6 and 7 (the architect's ruling: deposits and buckets only): every fired node's vector
-#         goes raw, uncapped, into Elmer's ONE existing bucket instance through Elmer's existing intake
+#         goes raw, uncapped, into Elmer's ONE existing substrate instance through Elmer's existing intake
 #         (elmer_hook._on_river_events). This socket owns the conduit's only cursor, so it is the only place the
-#         entries can be unpacked; it deposits NOTHING itself and holds no loop over a bucket.
+#         entries can be unpacked; it deposits NOTHING itself and holds no deposit loop.
 #   How:  vectors are collected per read and added to the held list only after the cursor is written, so a cycle whose
 #         cursor write failed (and is read again) does not hand the same vectors over twice. No cap anywhere: the held
 #         list grows until Elmer's pulse takes it (count in conduit_status()).
@@ -52,7 +54,7 @@ reference. This one is alive and learning.
 #         inode and that nothing was appended since the read, ftruncate(0), cursor to 0; the writer appends
 #         (O_APPEND) at the new end. No existing emptier could be used: the only one is NGTractBridge._compact_tract
 #         in the vendored bridge, a method bound to a bridge instance and to the bridge's own cursor file.
-#         NOT built here (it waits for a ruling): the body's own Cricket-rimmed bucket between this read and the encoder.
+#         NOT built here (it waits for a ruling): the body's own Cricket-rimmed substrate between this read and the encoder.
 # [2026-10-14] Claude Code (Opus 5.5, lane atomic-saves) — a failed restore keeps the files instead of saving over them
 #   What: when _restore_evolved_weights() fails, proto_weights.pt and proto_lenia_state.pt are renamed to
 #         <name>.unloadable-<stamp> (os.replace, no copy) and the failure is an ERROR naming them.

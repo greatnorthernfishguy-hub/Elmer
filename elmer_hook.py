@@ -19,11 +19,13 @@ stats() / health():
     and autonomic state.
 
 # ---- Changelog ----
+# [2026-12-29 17:16] DudeMan CC (laptop; brief conduit1229 addendum 12) -- words only: Elmer's NG-Lite instance is Elmer's
+#   SUBSTRATE (the deposit goes in and it works it); the BUCKET is the scoop taken out (get_context).
 # [2026-12-29 15:08] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 addenda 6 + 7) -- the mind's fired-node
-#   vectors reach Elmer's existing bucket through the existing River intake
+#   vectors reach Elmer's existing substrate through the existing River intake
 #   What: (1) _pulse_cycle() hands the fired-node vectors the proto socket read off the mind's conduit to
 #             _on_river_events() as events: ONE call, on the pulse thread (Elmer's own 30 s / 10 s clock), never under a
-#             text turn. No second deposit loop, no second bucket instance, no new consumer.
+#             text turn. No second deposit loop, no second substrate instance, no new consumer.
 #         (2) _on_river_events() (changed in place, LAW 3): an absorption error is a WARNING with a running count (was
 #             DEBUG, silent); it counts events seen, deposited, deposits that came back `constitutional` (landed on a
 #             rim node: learned nothing, by the vendored NG-Lite) and events without a vector. Its rules are unchanged:
@@ -212,7 +214,7 @@ def _elmer_health_surprise(m: dict) -> float:
     return max(0.0, (COHERENCE_HEALTHY - coherence) / COHERENCE_HEALTHY)
 
 
-# The Cricket rim of Elmer's bucket instance: data/constitutional_embeddings.json holds 22 entries in four
+# The Cricket rim of Elmer's substrate instance: data/constitutional_embeddings.json holds 22 entries in four
 # categories (choice_clause, duck_ethics, person_protection, substrate_self_preservation). The mind's conduit vectors
 # are deposited only when all 22 are seeded (Executive addendum 3: "fail loud unless all 22 seeded").
 _RIM_ENTRIES_REQUIRED = 22
@@ -290,7 +292,7 @@ class ElmerHook(OpenClawAdapter):
         self._in_conversation = False
         # River intake counts (numbers only; _conduit_status()).
         self._river_events_seen = 0           # events handed to _on_river_events
-        self._river_events_deposited = 0      # of those, deposited into Elmer's bucket instance
+        self._river_events_deposited = 0      # of those, deposited into Elmer's substrate
         self._river_events_constitutional = 0 # of those, deposits that landed on a rim node (nothing learned)
         self._river_events_no_embedding = 0   # events that carried no vector (skipped, as before)
         self._river_events_failed = 0         # absorption errors (WARNING)
@@ -552,9 +554,9 @@ class ElmerHook(OpenClawAdapter):
                 return []
             seeded = self._rim_nodes_seeded()
             if seeded != _RIM_ENTRIES_REQUIRED:
-                # The rim is not whole: nothing is put into a bucket that could later be dipped without it.
+                # The rim is not whole: nothing is put into a substrate that a bucket could later be dipped into without it.
                 self._river_refused_rim_incomplete += len(events)
-                logger.error("Cricket rim NOT WHOLE: %d of %d entries are seeded in Elmer's bucket instance. %d "
+                logger.error("Cricket rim NOT WHOLE: %d of %d entries are seeded in Elmer's substrate. %d "
                              "fired-node vectors of the mind's conduit were NOT deposited (%d refused so far)",
                              seeded, _RIM_ENTRIES_REQUIRED, len(events), self._river_refused_rim_incomplete)
                 return []
@@ -566,7 +568,7 @@ class ElmerHook(OpenClawAdapter):
             return []
 
     def _rim_nodes_seeded(self) -> int:
-        """How many rim (constitutional) nodes Elmer's ONE bucket instance holds right now. -1 = it cannot be told."""
+        """How many rim (constitutional) nodes Elmer's ONE substrate instance holds right now. -1 = it cannot be told."""
         try:
             eco = getattr(self._engine, "_ecosystem", None)
             ng = getattr(eco, "_ng", None)
