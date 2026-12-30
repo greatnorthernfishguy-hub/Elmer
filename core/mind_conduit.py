@@ -23,10 +23,18 @@ read from the old offset. Under that, no exit, restart or damage skips unread da
     the wheel's first append repairs a torn tail (cuts it off) and writes a new frame in its place.
   - An exit while an entry is being taken in reads that one entry again: some of its vectors may reinforce twice. Counted.
 
-EVERY BYTE PASSED OVER IS NAMED, with its place. A frame is checked here (magic, length, checksum) before the wheel
+EVERY BYTE PASSED OVER IS NAMED, with its place. A frame is checked here (magic, version, type, length, checksum) before the wheel
 decodes it, because the wheel's reader passes over damage without a word.
 
 # ---- Changelog ----
+# [2026-12-30 10:15] DudeMan CC (laptop; brief conduit1229 addendum 22; outside review 4: H2, M2)
+#   What: (1) a frame with a version or type byte the wheel does not know is damage, as it is for the wheel's own tail repair: this reader no longer
+#         acknowledges a tail that the next writer's first append cuts off and replaces, perhaps by a frame of the same length.
+#         (2) A whole frame for which the wheel gives no object, and any exception while a frame is read, is this reader's failure: the frame
+#         names it, nothing is passed.
+#   DECLARED: the wheel does not expose its check (valid_frame_at, repair_torn_tail). Its VALUES are asked of it; the rule's shape, "this version, one
+#         of these three types", is kept in _wheel_knows(), pinned to ng-tract-rs e848af1 and held to the real wheel by a test. The wheel also
+#         takes a frame over NG_TRACT_DRAIN_CHUNK_BYTES (64 MiB) for torn: not looked at here. Its own message comes after its cut: the wheel's.
 # [2026-12-30 05:23] DudeMan CC (laptop; brief conduit1229 addendum 21; outside review 3: H2, M3, M6, M7)
 #   What: a damaged tail is counted and said BEFORE it is cut, each time; frames() ends at a damaged tail (it read on when the file had grown
 #         meanwhile, and the tail was then passed without a count); a whole frame the wheel cannot decode is an ERROR; EntryFault names what
@@ -70,8 +78,15 @@ class Frame(NamedTuple):
     start: int
     end: int
     entry: Any
-    what: str            # "entry", or the name of the count the passed-over bytes belong to
+    what: str            # "entry"; or the name of the count the passed-over bytes belong to (PASSED); or why this reader cannot read it
     tail: bool = False   # passed over up to the file's end: no whole entry follows
+
+
+def _wheel_knows(version: int, entry_type: int) -> bool:
+    """The header half of the wheel's own test for a whole frame (e848af1 src/tract_write.rs, valid_frame_at), by the wheel's values."""
+    import ng_tract as wheel
+    return (wheel.format_version().startswith("BTF v%d " % version)
+            and entry_type in (wheel.ENTRY_OUTCOME, wheel.ENTRY_TOPOLOGY, wheel.ENTRY_EXPERIENCE))
 
 
 class EntryFault(ValueError):
@@ -138,9 +153,8 @@ class MindConduitReader:
 
     # what a stretch without an entry can be -> what is said about it
     PASSED = {
-        "frames_damaged": "a frame whose checksum does not fit its bytes",
+        "frames_damaged": "a frame whose checksum, version or type is wrong",
         "frames_cut_short": "a frame that says it is longer than what is left of the file",
-        "frames_of_another_shape": "a whole frame the wheel's reader does not decode (an older or foreign format)",
         "residue_not_a_frame": "bytes that are not a frame",
     }
 
@@ -252,8 +266,8 @@ class MindConduitReader:
             finally:
                 fcntl.flock(f.fileno(), fcntl.LOCK_UN)
             yield frame
-            if frame.tail:
-                return                                   # what was appended meanwhile is read by the next pass, from the tail's own place
+            if frame.tail or frame.end == frame.start:
+                return                                   # what was appended meanwhile is read by the next pass, from this same place
             pos = frame.end
 
     def hold(self, frame: Frame) -> bool:
@@ -282,7 +296,7 @@ class MindConduitReader:
         if frame.tail:
             logger.warning(*args)                        # every time: after the cut nothing else tells of it (at most one a pass)
         else:
-            self._say(logging.ERROR if frame.what == "frames_of_another_shape" else logging.WARNING, frame.what, *args)
+            self._say(logging.WARNING, frame.what, *args)
 
     def finish(self) -> bool:
         """Empty the file, if all of it was read and nothing was appended since. True = it was emptied."""
@@ -327,12 +341,16 @@ class MindConduitReader:
     # ----------------------------------------------------------------- frames
 
     def _read(self, f: Any, pos: int, size: int) -> Frame:
-        total, what = self._check(f, pos, size)
-        if what == "entry":
-            f.seek(pos)
-            entry = self._decode(f.read(total))
-            return Frame(pos, pos + total, entry, "entry" if entry is not None else "frames_of_another_shape")
-        nxt = self._next_whole_frame(f, pos + 1, size)
+        """The stretch at `pos`. A frame of no length = this reader could not read it (`what` says why): not to be acknowledged."""
+        try:
+            total, what = self._check(f, pos, size)
+            if what == "entry":
+                f.seek(pos)
+                entry = self._decode(f.read(total))
+                return Frame(pos, pos + total, entry, what) if entry is not None else Frame(pos, pos, None, "the wheel gives no object for a whole frame")
+            nxt = self._next_whole_frame(f, pos + 1, size)
+        except Exception as exc:  # noqa: BLE001 -- the wheel, the memory, the disk: not the frame's fault
+            return Frame(pos, pos, None, "it cannot be read (%s: %s)" % (type(exc).__name__, exc))
         return Frame(pos, size if nxt is None else nxt, None, what, tail=nxt is None)
 
     @staticmethod
@@ -345,7 +363,7 @@ class MindConduitReader:
 
     @staticmethod
     def _check(f: Any, pos: int, size: int) -> Tuple[int, str]:
-        """(length, "entry") for a whole frame whose checksum fits, else (0, what is wrong). The checksum is taken in pieces."""
+        """(length, "entry") for a frame the wheel's tail repair would leave standing, else (0, what is wrong). The checksum is taken in pieces."""
         f.seek(pos)
         env = f.read(_ENVELOPE)
         if env[:2] != _MAGIC:
@@ -353,7 +371,7 @@ class MindConduitReader:
         if len(env) < _ENVELOPE:
             return 0, "frames_cut_short"
         total, checksum = struct.unpack_from("=I", env, 4)[0], struct.unpack_from("=I", env, 16)[0]
-        if total < _ENVELOPE:
+        if total < _ENVELOPE or not _wheel_knows(env[2], env[3]):
             return 0, "frames_damaged"
         if pos + total > size:
             return 0, "frames_cut_short"

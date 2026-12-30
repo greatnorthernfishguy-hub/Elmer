@@ -3,6 +3,7 @@ Tests for protoUniBrain's River feed (the Commons bucket), its ET_TRACTS_DIR-sco
 ELMER_WORKSPACE_DIR-scoped instance files (#1075 / #1079).
 
 # ---- Changelog ----
+# [2026-12-30 10:18] DudeMan CC (laptop; brief conduit1229 addendum 22; outside review 4 H2) -- the real wheel's tail repair and this reader judge a header alike
 # [2026-12-30 05:25] DudeMan CC (laptop; brief conduit1229 addendum 21; outside review 3) -- an append behind a damaged tail; the tail is said each time
 # [2026-12-30 02:13] DudeMan CC (laptop; brief conduit1229 addendum 20) -- one handle a pass, the file by device and inode, the cursor at zero before
 #   the cut: another file of the same length, a file of two bytes, a tail repaired meanwhile (outside review 2: R1, R2).
@@ -354,7 +355,46 @@ def test_every_tail_that_is_cut_is_said_also_within_the_same_minute(conduit, cap
     assert caplog.text.count("this tail is being cut") == 3 == r.counts["frames_cut_short"]
 
 
-def test_a_whole_frame_the_wheel_does_not_decode_is_named(conduit, caplog):
+def _a_new_writer(tract, timestep):
+    """The first append of a new process, by the real wheel: it repairs the tail. Returns what the wheel printed."""
+    import subprocess
+    code = ("import msgpack, ng_tract, sys; ng_tract.deposit_topology(msgpack.packb({'timestep': int(sys.argv[2]), 'fired_node_ids': [], 'fired_hyperedge_ids': [], "
+            "'synapses_pruned': 0, 'synapses_sprouted': 0, 'predictions_confirmed': 0, 'predictions_surprised': 0}, use_bin_type=True), 'neurograph', [sys.argv[1]])")
+    return subprocess.run([sys.executable, "-c", code, tract, str(timestep)], check=True, capture_output=True, text=True, timeout=60).stderr
+
+
+@pytest.mark.parametrize("same_life", [True, False], ids=["the same reader", "a restarted reader"])
+@pytest.mark.parametrize("byte,value", [(2, 9), (3, 9)], ids=["version", "type"])
+def test_a_tail_the_wheel_will_replace_by_a_frame_of_its_length_is_never_acknowledged(conduit, byte, value, same_life):
+    """Review 4 H2: the checksum fits, so this reader took the frame; the wheel's first append cut it and wrote another in its place."""
+    write, tract, cursor = conduit
+    write(1), write(2)
+    size = os.path.getsize(tract)
+    _corrupt(tract, size // 2 + byte, bytes([value]))
+    r = MindConduitReader()
+    r.begin()
+    for f in r.frames():
+        r.ack(f)                                                             # its process does not come to the emptying
+    r.close()
+    assert "TORN TAIL repaired" in _a_new_writer(tract, 3) and os.path.getsize(tract) == size, "the same length"
+    r = r if same_life else MindConduitReader()
+    assert _steps(_all(r)) == [3], "the new entry is read, not cut away with the old tail"
+    assert os.path.getsize(tract) == 0
+
+
+@pytest.mark.parametrize("byte,value", [(2, 0), (2, 1), (2, 2), (3, 0), (3, 1), (3, 2), (3, 3), (3, 4), (3, 255)])
+def test_this_reader_and_the_wheels_repair_agree_on_every_header(conduit, byte, value):
+    """The rule's shape is a copy (the wheel does not expose its check): if the wheel's changes, this fails."""
+    write, tract, cursor = conduit
+    write(1), write(2)
+    size = os.path.getsize(tract)
+    _corrupt(tract, size // 2 + byte, bytes([value]))
+    with open(tract, "rb") as f:
+        whole = MindConduitReader._check(f, size // 2, size)[1] == "entry"
+    assert ("TORN TAIL repaired" not in _a_new_writer(tract, 3)) == whole
+
+
+def test_a_whole_frame_without_an_object_is_this_readers_failure_and_moves_nothing(conduit, caplog):
     import struct
     import zlib
     write, tract, cursor = conduit
@@ -364,8 +404,9 @@ def test_a_whole_frame_the_wheel_does_not_decode_is_named(conduit, caplog):
                 + b"\x01\x00\x00\x00" + payload)
     write(5)
     r = MindConduitReader()
-    assert _steps(_all(r)) == [5] and r.counts["frames_of_another_shape"] == 1 and r.counts["bytes_passed_over"] == 40
-    assert [x.levelname for x in caplog.records if "does not decode" in x.getMessage()] == ["ERROR"]
+    got = _all(r, ack=False)
+    assert len(got) == 1 and got[0].entry is None and got[0].end == got[0].start == 0 and "no object" in got[0].what and got[0].what not in r.PASSED
+    assert r.position == 0 and r.counts["bytes_passed_over"] == 0
 
 
 def test_the_file_is_never_read_in_one_allocation(conduit, monkeypatch):

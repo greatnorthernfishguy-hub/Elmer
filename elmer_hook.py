@@ -19,6 +19,14 @@ stats() / health():
     and autonomic state.
 
 # ---- Changelog ----
+# [2026-12-30 10:16] DudeMan CC (laptop; brief conduit1229 addendum 22; the architect's ruling G; outside review 4: M2, M5) -- an entry the intake refuses is passed
+#   What: (1) Josh, 2026-12-30: when the intake refuses checked vectors of an entry, the entry and those vectors are counted under their own names, said at
+#             ERROR with the place, and the entry is PASSED. No second offer, no record of which were taken. (It stalled everything.)
+#         (2) What is this reader's own failure still takes nothing and moves nothing, with its age: it cannot read the entry (now also: the wheel gives no
+#             object, or raises), or the intake failed as a whole. Then the WHOLE entry is offered again; what was taken of it repeats, raw, counted.
+#         (3) What the stop says of the Tonic is what its host knows.
+#   DECLARED: the vendored loader (ng_lite.py) prefers a newer ng_lite_state.json beside the .msgpack and writes it over that, and takes a file it may not
+#         look at for an absent one. No file of that name is in the hosted Elmer's folder (names seen 2026-12-30 08:32). The loader's own, to its source.
 # [2026-12-30 05:23] DudeMan CC (laptop; brief conduit1229 addendum 21; outside review 3: H3, M3, M5, M6, M7) -- one guarded save; only an entry's own fault passes it
 #   What: (1) stop() saves by _save_own_substrate() only; the engine is told not to save again (its ecosystem's save has no guard and
 #             wrote over a file the guard had just refused). stop(tear_down=False): save, leave the body (the Tonic's worker still uses it).
@@ -252,8 +260,9 @@ _CONDUIT_COUNTS = {
     "passes_ended_by_their_time": 0,        # the rest of the backlog stayed in the file for the next pulse
     "passes_cut_by_the_stop": 0, "passes_without_a_body": 0, "pass_failures": 0,
     "passes_refused": 0,                    # the rim was not whole or there was no substrate: nothing taken, nothing moved (ERROR)
-    "passes_stalled": 0,                    # a checked entry was refused, or this reader could not read it: nothing moved (ERROR)
-    "entries_taken_in_part": 0,             # of those, entries with some vectors in: this process offers only the rest, a restart offers all again
+    "passes_stalled": 0,                    # this reader could not read an entry, or the intake failed as a whole: nothing moved (ERROR)
+    "entries_refused_by_the_intake": 0,     # the intake refused some or all of an entry's checked vectors: passed (ERROR)
+    "vectors_refused_by_the_intake": 0,     # so many vectors of those entries
     "entries_not_unpackable": 0,            # passed (ERROR)
     "body_offers_failed": 0,                # the encoder did not get the newest entry (ERROR)
     "fired_nodes": 0, "vectors_missing": 0, "vectors_unusable": 0, "vectors_beyond_the_ids": 0,
@@ -595,7 +604,7 @@ class ElmerHook(OpenClawAdapter):
         self._say = Say(logger)               # at once, then one line a minute per kind
         self._conduit = MindConduitReader()   # the one reader of the mind's conduit (this pulse's thread only)
         self._conduit_counts = dict(_CONDUIT_COUNTS)
-        self._stall: Optional[Dict[str, Any]] = None   # the checked entry the intake refuses: place, what is left of it, since when
+        self._stall: Optional[Dict[str, Any]] = None   # the entry this reader cannot get past: place, its vectors, since when
         self._heard = 0                       # how far the body heard while nothing could be taken in
         self._saved_outcomes: Optional[int] = None     # the outcome count in the saved file, as last read from it
         self._saved_at: Optional[float] = None         # when a save was last verified in this process
@@ -623,6 +632,7 @@ class ElmerHook(OpenClawAdapter):
                     break
                 if not self._take_in_frame(frame):
                     break
+                self._stall = None
                 if getattr(frame.entry, "entry_type", None) == _ENTRY_TOPOLOGY:
                     newest = frame.entry
                 if time.monotonic() >= until and not frame.tail:      # after a tail nothing follows: finish() is tried now, not never
@@ -646,15 +656,17 @@ class ElmerHook(OpenClawAdapter):
     def _take_in_frame(self, frame: Any) -> bool:
         """One stretch of the file. True = taken in, or passed because the fault is its own. False = stop; the place stands."""
         c, reader = self._conduit_counts, self._conduit
-        if frame.entry is None:
+        if frame.entry is None and frame.what in reader.PASSED:
             return reader.ack(frame)                    # damage: counted and said there
+        if frame.entry is None:
+            return self._refused_by_the_intake(frame, None, frame.what)
         if getattr(frame.entry, "entry_type", None) != _ENTRY_TOPOLOGY:
             reader.counts["entries_of_another_type"] += 1
             self._say(logging.WARNING, "other_type", "Mind conduit: an entry of another type at %d was passed; %d so far",
                       frame.start, reader.counts["entries_of_another_type"])
             return reader.ack(frame)
         if self._stall is not None and self._stall["place"] == (frame.start, frame.entry.timestamp) and self._stall["left"] is not None:
-            events = self._stall["left"]                # what is in of it is not deposited a second time
+            events = self._stall["left"]                # all of it again, but not unpacked and counted again
         else:
             try:
                 events = self._vectors_of(frame)
@@ -671,21 +683,19 @@ class ElmerHook(OpenClawAdapter):
             left = self._on_river_events(events)
         except Exception as exc:
             return self._refused_by_the_intake(frame, events, "the intake failed as a whole (%s: %s)" % (type(exc).__name__, exc))
-        if left:
-            if len(left) < len(events) and (self._stall is None or self._stall["left"] is None):
-                c["entries_taken_in_part"] += 1
-            return self._refused_by_the_intake(frame, left, "the intake refuses %d checked vectors" % len(left))
-        self._stall = None
+        if left:                                        # the architect's ruling of 2026-12-30: counted, said, passed
+            c["entries_refused_by_the_intake"] += 1
+            c["vectors_refused_by_the_intake"] += len(left)
+            self._say(logging.ERROR, "refused", "Mind conduit: the entry at %d: the intake refuses %d of its %d checked vectors: passed; %d entries, %d "
+                      "vectors so far", frame.start, len(left), len(events), c["entries_refused_by_the_intake"], c["vectors_refused_by_the_intake"])
         return reader.ack(frame)
 
     def _refused_by_the_intake(self, frame: Any, left: Optional[list], why: str) -> bool:
-        """The substrate is there and the rim is whole, but the intake does not take vectors that passed every check, or this
-        reader itself fails (left None = the entry was not unpacked).
-
-        THE ONE PLACE for this case, which is the architect's to rule. Now: nothing moves, Elmer stays deaf and says since
-        when. To pass such an entry instead, return self._conduit.ack(frame).
+        """This reader's own failure, not the entry's and not a refusal of single vectors (those are passed, see _take_in_frame): it cannot
+        read the entry (left None), or the intake failed as a whole (left = all its vectors). Nothing is passed and nothing
+        moves; Elmer stays deaf and says since when; the whole entry is offered again at the next pulse.
         """
-        place = (frame.start, frame.entry.timestamp)
+        place = (frame.start, getattr(frame.entry, "timestamp", None))
         since = self._stall["since"] if self._stall is not None and self._stall["place"] == place else time.monotonic()
         self._stall = {"place": place, "left": left, "since": since}
         self._conduit_counts["passes_stalled"] += 1
@@ -979,7 +989,7 @@ class ElmerHook(OpenClawAdapter):
     def stop(self, tear_down: bool = True) -> bool:
         """End this hook's threads, save what Elmer learned, then stop the engine. True = everything ended and is on disk.
 
-        tear_down=False: the host knows of a worker Elmer cannot see (the Tonic's) that still uses the body: save, leave the body.
+        tear_down=False: a worker Elmer cannot see (the Tonic's) may still use the body, its host says: save, leave the body.
 
         Saving is not tearing down. A worker that has not ended keeps everything it uses: nothing is unloaded, unhooked or
         written under it (addendum 20 G); the process's exit ends it.
@@ -1003,7 +1013,7 @@ class ElmerHook(OpenClawAdapter):
         self._save_own_substrate()                      # first: ending the body can take long
         if alive or not tear_down:
             logger.error("Elmer: %s: the body is not unloaded under it", "%s did not end within %.0f s" % (", ".join(alive), _STOP_WAIT_S)
-                         if alive else "the Tonic's worker still uses the body, its host says")
+                         if alive else "its host does not know the Tonic to be done with the body")
             return False
         ended = self._engine.stop(save=False) is not False
         saved = self._save_own_substrate()              # again: what a last pass of the body taught; nothing when there is nothing new

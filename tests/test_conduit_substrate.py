@@ -3,6 +3,8 @@ Tests: the mind's fired-node vectors, read off its conduit, reach Elmer's ONE ex
 Elmer's existing River intake, behind the Cricket rim (brief conduit1229, Executive addenda 3, 6 and 7).
 
 # ---- Changelog ----
+# [2026-12-30 10:18] DudeMan CC (laptop; brief conduit1229 addendum 22) -- the architect's ruling: refused vectors are counted, said, and the entry passed; the two
+#   failures of the reader itself still move nothing
 # [2026-12-30 05:25] DudeMan CC (laptop; brief conduit1229 addendum 21; outside review 3) -- one guarded save through the stop; a reader's own failure moves
 #   nothing; a slow tail scan ends in its pulse; the body stays while the Tonic uses it
 # [2026-12-30 02:13] DudeMan CC (laptop; brief conduit1229 addendum 20; outside review 2) -- what is passed and what stops everything; the save verified by
@@ -265,18 +267,6 @@ def test_what_cannot_be_deposited_is_named(rig, caplog):
 
 # ---------------------------------------------------------------- what is passed, and what stops everything (addendum 20 C)
 
-def _raises_on(eco, monkeypatch, bad):
-    spied, tried = eco.record_outcome, []
-
-    def f(**kw):
-        if bad is None or np.array_equal(kw["embedding"], bad):
-            tried.append(1)
-            raise ValueError("refused")
-        return spied(**kw)
-    monkeypatch.setattr(eco, "record_outcome", f)
-    return spied, tried
-
-
 def test_an_entry_whose_fault_is_its_own_is_said_and_passed(rig, caplog):
     import ng_tract
     write, _sock, _eco, hook, calls = rig
@@ -292,28 +282,31 @@ def test_an_entry_whose_fault_is_its_own_is_said_and_passed(rig, caplog):
     assert sorted(os.listdir(os.path.dirname(write.tract))) == ["proto_unibrain.cursor", "proto_unibrain.tract"], "nothing is parked"
 
 
-def test_an_intake_that_refuses_a_checked_entry_moves_nothing_and_says_since_when(rig, monkeypatch, caplog):
+@pytest.mark.parametrize("bad,refused", [(11, 1), (None, 3)], ids=["one of its vectors", "all of them"])
+def test_an_entry_the_intake_refuses_is_counted_said_and_passed(rig, monkeypatch, caplog, bad, refused):
     write, sock, eco, hook, calls = rig
     write(1, [_far(1)])
     before = os.path.getsize(write.tract)
     write(2, [_far(10), _far(11), _far(12)]), write(3, [_far(30)])
-    size = os.path.getsize(write.tract)
-    spied, tried = _raises_on(eco, monkeypatch, _far(11))
+    spied, tried = eco.record_outcome, []
+
+    def refuses(**kw):
+        if any(np.array_equal(kw["embedding"], _far(i)) for i in ((bad,) if bad else (10, 11, 12))):
+            tried.append(1)
+            raise ValueError("refused")
+        return spied(**kw)
+    monkeypatch.setattr(eco, "record_outcome", refuses)
     with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
-        for _ in range(4):
-            hook._pulse_cycle()
+        hook._pulse_cycle(), hook._pulse_cycle()
     st = hook._conduit_status()
-    assert len(calls) == 3 and len(tried) == 4, "entry 1 and the two good ones, each once"
-    assert os.path.getsize(write.tract) == size and hook._conduit.position == before and st["passes_stalled"] == 4
-    assert st["stalled_for_s"] is not None and "the entry at %d: the intake refuses 1 checked vectors" % before in caplog.text
-    assert st["entries_taken_in_part"] == 1, "two of its three are in: said once, and this process offers only the third again"
-    monkeypatch.setattr(eco, "record_outcome", spied)
-    hook._pulse_cycle()
-    st = hook._conduit_status()
-    assert len(calls) == 5 and os.path.getsize(write.tract) == 0 and st["stalled_for_s"] is None and _newest(sock) == 3
+    assert len(calls) == 5 - refused and len(tried) == refused, "every vector is offered once"
+    assert os.path.getsize(write.tract) == 0 and st["passes_stalled"] == 0 and st["stalled_for_s"] is None and _newest(sock) == 3
+    assert (st["entries_refused_by_the_intake"], st["vectors_refused_by_the_intake"]) == (1, refused)
+    said = [r for r in caplog.records if "the entry at %d: the intake refuses %d of its 3 checked vectors: passed" % (before, refused) in r.getMessage()]
+    assert len(said) == 1 and said[0].levelno == logging.ERROR
 
 
-@pytest.mark.parametrize("what", ["no memory", "no memory for a vector", "no unpacker", "the intake as a whole"])
+@pytest.mark.parametrize("what", ["no memory", "no memory for a vector", "no unpacker", "no object of the wheel", "the wheel raises", "the intake as a whole"])
 def test_what_is_not_the_entrys_own_fault_moves_nothing_and_stalls(rig, monkeypatch, caplog, what):
     """Review 3 M3: any exception on the way passed the entry."""
     write, _sock, _eco, hook, calls = rig
@@ -327,6 +320,10 @@ def test_what_is_not_the_entrys_own_fault_moves_nothing_and_stalls(rig, monkeypa
             m.setattr(elmer_hook, "fired_vectors", raises)
         elif what == "no memory for a vector":
             m.setattr(np, "frombuffer", raises)                 # half way: the entry's fired nodes are counted already
+        elif what == "no object of the wheel":
+            m.setattr(hook._conduit, "_decode", lambda _d: None)
+        elif what == "the wheel raises":
+            m.setattr(hook._conduit, "_decode", raises)
         elif what == "no unpacker":
             m.setitem(sys.modules, "msgpack", None)
         else:
@@ -334,7 +331,7 @@ def test_what_is_not_the_entrys_own_fault_moves_nothing_and_stalls(rig, monkeypa
         hook._take_in_conduit(), hook._take_in_conduit()
         st = hook._conduit_status()
     assert os.path.getsize(write.tract) == size and hook._conduit.position == 0 and calls == []
-    assert st["passes_stalled"] == 2 and st["stalled_for_s"] is not None and st["entries_not_unpackable"] == 0 
+    assert st["passes_stalled"] == 2 and st["stalled_for_s"] is not None and st["entries_not_unpackable"] == 0
     assert st["fired_nodes"] == (2 if what == "the intake as a whole" else 0), "an entry that is offered again is counted once"
     assert "nothing is taken in from here on" in caplog.text
     hook._pulse_cycle()
@@ -370,7 +367,7 @@ def test_a_broken_elmer_never_empties_the_conduit_at_real_entry_sizes(rig, monke
     for t in range(1, 6):
         write(t, [_far(t * 1000 + i) for i in range(117)])       # the live mind's 90th percentile
     size = os.path.getsize(write.tract)
-    _raises_on(eco, monkeypatch, None)
+    monkeypatch.setattr(hook, "_on_river_events", lambda _e: 1 / 0)
     for _ in range(3):
         hook._pulse_cycle()
     assert os.path.getsize(write.tract) == size > 1_500_000 and hook._conduit.counts["entries_acknowledged"] == 0
@@ -385,11 +382,10 @@ def test_with_no_substrate_nothing_is_taken_and_nothing_moves(rig, monkeypatch, 
         hook._pulse_cycle()
         assert hook._on_river_events([{"embedding": _far(1)}]) != []
     hook._engine._ecosystem = eco
-    spied = eco.record_outcome
-    monkeypatch.setattr(eco, "record_outcome", lambda **kw: {})   # the ecosystem's answer when it holds no NG-Lite
+    ng, eco._ng = eco._ng, None                                   # as after a load that raised
     hook._pulse_cycle()
     assert os.path.getsize(write.tract) == size and hook._conduit.position == 0 and "there is no substrate instance" in caplog.text
-    monkeypatch.setattr(eco, "record_outcome", spied)
+    eco._ng = ng
     hook._pulse_cycle()
     assert len(calls) == 1 and os.path.getsize(write.tract) == 0
 
@@ -580,7 +576,7 @@ def test_while_the_tonic_uses_the_body_the_stop_saves_and_leaves_it(rig, tmp_pat
     hook._engine = _engine(eco)
     with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
         assert hook.stop(tear_down=False) is False
-    assert hook._engine.did == [] and _on_disk(tmp_path)[0] == 1 and "the Tonic's worker still uses the body" in caplog.text
+    assert hook._engine.did == [] and _on_disk(tmp_path)[0] == 1 and "its host does not know the Tonic to be done with the body" in caplog.text
 
 
 def test_stopped_is_said_only_when_the_engine_said_so(rig, monkeypatch, caplog):
