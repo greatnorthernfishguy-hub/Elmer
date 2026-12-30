@@ -313,18 +313,20 @@ def test_an_intake_that_refuses_a_checked_entry_moves_nothing_and_says_since_whe
     assert len(calls) == 5 and os.path.getsize(write.tract) == 0 and st["stalled_for_s"] is None and _newest(sock) == 3
 
 
-@pytest.mark.parametrize("what", ["no memory", "no unpacker", "the intake as a whole"])
+@pytest.mark.parametrize("what", ["no memory", "no memory for a vector", "no unpacker", "the intake as a whole"])
 def test_what_is_not_the_entrys_own_fault_moves_nothing_and_stalls(rig, monkeypatch, caplog, what):
     """Review 3 M3: any exception on the way passed the entry."""
     write, _sock, _eco, hook, calls = rig
     write(1, [_far(1), _far(2)]), write(2, [_far(3)])
     size = os.path.getsize(write.tract)
 
-    def raises(*_a):
+    def raises(*_a, **_k):
         raise MemoryError("no room")
     with monkeypatch.context() as m, caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
         if what == "no memory":
             m.setattr(elmer_hook, "fired_vectors", raises)
+        elif what == "no memory for a vector":
+            m.setattr(np, "frombuffer", raises)                 # half way: the entry's fired nodes are counted already
         elif what == "no unpacker":
             m.setitem(sys.modules, "msgpack", None)
         else:
@@ -332,7 +334,8 @@ def test_what_is_not_the_entrys_own_fault_moves_nothing_and_stalls(rig, monkeypa
         hook._take_in_conduit(), hook._take_in_conduit()
         st = hook._conduit_status()
     assert os.path.getsize(write.tract) == size and hook._conduit.position == 0 and calls == []
-    assert st["passes_stalled"] == 2 and st["stalled_for_s"] is not None and st["entries_not_unpackable"] == 0 and st["fired_nodes"] in (0, 2)
+    assert st["passes_stalled"] == 2 and st["stalled_for_s"] is not None and st["entries_not_unpackable"] == 0 
+    assert st["fired_nodes"] == (2 if what == "the intake as a whole" else 0), "an entry that is offered again is counted once"
     assert "nothing is taken in from here on" in caplog.text
     hook._pulse_cycle()
     assert len(calls) == 3 and os.path.getsize(write.tract) == 0 and hook._conduit_status()["stalled_for_s"] is None
