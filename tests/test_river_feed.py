@@ -3,6 +3,8 @@ Tests for protoUniBrain's River feed (the Commons bucket), its ET_TRACTS_DIR-sco
 ELMER_WORKSPACE_DIR-scoped instance files (#1075 / #1079).
 
 # ---- Changelog ----
+# [2026-12-30 02:13] DudeMan CC (laptop; brief conduit1229 addendum 20) -- one handle a pass, the file by device and inode, the cursor at zero before
+#   the cut: another file of the same length, a file of two bytes, a tail repaired meanwhile (outside review 2: R1, R2).
 # [2026-12-29 22:12] DudeMan CC (laptop; brief conduit1229 addendum 15 point 7) -- the reader's own tests (core/mind_conduit.py)
 #   What: acknowledgement per entry, the file's identity, the failure between the cut and the cursor, damage in the middle and
 #         at the end, an append waiting inside the emptying window, a writer and a reader side by side.
@@ -74,16 +76,17 @@ def _step(entry):
 
 def _all(reader, ack=True):
     """One pass as the intake makes it, without a substrate: every stretch, acknowledged, then the emptying."""
-    start = reader.begin()
-    if start is None:
-        return []
     out = []
-    for f in reader.frames(start):
-        out.append(f)
-        if ack:
-            assert reader.ack(f)
-    if ack:
-        reader.empty(reader.position)
+    try:
+        if reader.begin():
+            for f in reader.frames():
+                out.append(f)
+                if ack:
+                    assert reader.ack(f)
+            if ack:
+                reader.finish()
+    finally:
+        reader.close()
     return out
 
 
@@ -126,9 +129,9 @@ def test_the_newest_entry_offered_reaches_the_encoder_whole(conduit):
 def test_no_file_and_an_empty_file_are_nothing_to_read(conduit):
     _write, tract, cursor = conduit
     r = MindConduitReader()
-    assert r.begin() is None
+    assert _all(r) == []
     open(tract, "wb").close()
-    assert r.begin() is None and not os.path.exists(cursor)
+    assert _all(r) == [] and not os.path.exists(cursor)
 
 
 def test_reading_moves_nothing_only_the_acknowledgement_does(conduit):
@@ -137,9 +140,10 @@ def test_reading_moves_nothing_only_the_acknowledgement_does(conduit):
         write(t, fired=["a"])
     r = MindConduitReader()
     assert _steps(_all(r, ack=False)) == [1, 2, 3] and not os.path.exists(cursor)
-    first = next(r.frames(r.begin()))
-    assert r.ack(first)
-    assert _steps(_all(MindConduitReader(), ack=False)) == [2, 3], "a new process goes on after what was acknowledged"
+    r.begin()
+    assert r.ack(next(r.frames()))
+    r.close()
+    assert _steps(_all(r, ack=False)) == [2, 3] and _steps(_all(MindConduitReader(), ack=False)) == [2, 3]
 
 
 def test_a_fully_read_file_is_emptied_whatever_its_length_and_the_writer_goes_on(conduit):
@@ -148,56 +152,112 @@ def test_a_fully_read_file_is_emptied_whatever_its_length_and_the_writer_goes_on
     r = MindConduitReader()
     assert _steps(_all(r)) == [1] and os.path.getsize(tract) == 0 and r.counts["emptied"] == 1
     write(2)
-    assert _steps(_all(r)) == [2] and r.counts["cursors_of_another_file"] == 0
+    assert _steps(_all(r)) == [2] and r.counts["started_over"] == 0 == r.counts["entries_reread_after_an_exit"]
 
 
-def test_a_failure_between_the_cut_and_the_cursor_never_skips_new_data(conduit, monkeypatch, caplog):
+def test_the_file_that_was_read_is_the_file_that_is_cut(conduit):
+    """Review 2 R1: another file under the same name, of the same length, is put there while a pass runs."""
     write, tract, cursor = conduit
-    write(1, fired=["a" * 30])
+    write(1)
     r = MindConduitReader()
-    monkeypatch.setattr(r, "_cursor_after_the_cut", lambda: None)          # the process ends right after the cut
-    assert _steps(_all(r)) == [1] and os.path.getsize(tract) == 0
-    old = json.load(open(cursor))["offset"]
-    for t in (2, 3, 4):
-        write(t, fired=["b" * 30])
-    assert os.path.getsize(tract) > old > 0, "the file grew past the old cursor: an offset alone would skip entries"
-    again = MindConduitReader()
-    with caplog.at_level("ERROR", logger="elmer.mind_conduit"):
-        assert _steps(_all(again)) == [2, 3, 4]
-    assert again.counts["cursors_of_another_file"] == 1 and "made for another file" in caplog.text
+    assert r.begin()
+    for f in r.frames():
+        r.ack(f)
+    os.rename(tract, tract + ".away")
+    write(7)
+    assert os.path.getsize(tract) == os.path.getsize(tract + ".away")
+    r.finish()
+    r.close()
+    assert os.path.getsize(tract) > 0 and os.path.getsize(tract + ".away") == 0, "the unread file was not touched"
+    assert _steps(_all(r)) == [7]
 
 
-def test_a_replaced_or_shorter_file_and_an_unreadable_cursor_are_read_from_zero_and_said(conduit, caplog):
-    write, tract, cursor = conduit
-    for t in (1, 2):
-        write(t)
-    r = MindConduitReader()
-    r.ack(next(r.frames(r.begin())))
-    os.remove(tract)
-    write(3)
-    with caplog.at_level("ERROR", logger="elmer.mind_conduit"):
-        assert _steps(_all(MindConduitReader(), ack=False)) == [3]
-        open(cursor, "w").write("{not json")
-        bad = MindConduitReader()
-        assert _steps(_all(bad, ack=False)) == [3] and bad.counts["cursors_of_another_file"] == 1
-    assert "cannot be read" in caplog.text
-
-
-def test_a_cursor_that_cannot_be_written_stops_the_reading_and_repeats_nothing(conduit, monkeypatch, caplog):
+@pytest.mark.parametrize("same_life", [True, False])
+def test_another_file_of_the_same_length_is_read_from_its_beginning(conduit, caplog, same_life):
     write, tract, cursor = conduit
     write(1), write(2)
     r = MindConduitReader()
-    frame = next(r.frames(r.begin()))
-    real = r._store_cursor
+    r.begin()
+    r.ack(next(r.frames()))
+    r.close()
+    os.rename(tract, tract + ".away")
+    write(8), write(9)
+    r = r if same_life else MindConduitReader()
+    with caplog.at_level("WARNING", logger="elmer.mind_conduit"):
+        assert _steps(_all(r)) == [8, 9]
+    assert r.counts["started_over"] == 1 and "made for another file" in caplog.text
+
+
+def test_a_file_of_two_bytes_then_a_new_entry(conduit):
+    """Review 2 R2: a file holding only `BT` was acknowledged, and a fresh frame was then resumed at byte 2."""
+    write, tract, cursor = conduit
+    with open(tract, "wb") as f:
+        f.write(b"BT")
+    r = MindConduitReader()
+    r.begin()
+    for f in r.frames():
+        r.ack(f)
+    r.close()                                                # the process ends before the emptying
+    with open(tract, "wb"):
+        pass                                                 # cut by something else, the same inode
+    write(5)
+    assert _steps(_all(MindConduitReader())) == [5]
+
+
+@pytest.mark.parametrize("cursor_text,why", [('{"file": null, "offset": 7}', "made for another file"), ("{not json", "cannot be read"), ("", "cannot be read")])
+def test_an_unusable_cursor_starts_at_zero_and_is_said(conduit, caplog, cursor_text, why):
+    write, tract, cursor = conduit
+    write(3)
+    open(cursor, "w").write(cursor_text)
+    r = MindConduitReader()
+    with caplog.at_level("WARNING", logger="elmer.mind_conduit"):
+        assert _steps(_all(r)) == [3]
+    assert why in caplog.text and r.counts["started_over"] == 1
+
+
+def test_a_cursor_past_the_end_or_off_a_boundary_starts_at_zero_and_is_said(conduit, caplog):
+    write, tract, cursor = conduit
+    write(1), write(2)
+    st = os.stat(tract)
+    for offset, why in ((10 ** 6, "past the file's end"), (30, "no whole entry begins")):
+        json.dump({"file": [st.st_dev, st.st_ino], "offset": offset}, open(cursor, "w"))
+        r = MindConduitReader()
+        with caplog.at_level("WARNING", logger="elmer.mind_conduit"):
+            assert _steps(_all(r, ack=False)) == [1, 2]
+        assert why in caplog.text and r.counts["started_over"] == 1
+
+
+def test_a_cursor_that_cannot_be_written_stops_the_intake_and_repeats_nothing(conduit, monkeypatch, caplog):
+    write, tract, cursor = conduit
+    write(1), write(2)
+    r = MindConduitReader()
+    r.begin()
+    frame = next(r.frames())
+    real = os.replace
     monkeypatch.setattr(os, "replace", lambda *a: (_ for _ in ()).throw(OSError("full")))
     with caplog.at_level("ERROR", logger="elmer.mind_conduit"):
-        assert r.hold(frame) is False, "not named in the cursor: nothing of it may be deposited"
+        assert r.hold(frame) is False, "not named in the cursor: nothing of it may be taken in"
         assert r.ack(frame) is False
-        assert r.begin() is None, "still not writable: nothing more is taken in"
-    monkeypatch.undo()
-    monkeypatch.setenv("ET_TRACTS_DIR", os.path.dirname(os.path.dirname(tract)))
-    assert _steps(r.frames(r.begin())) == [2], "what was taken in is not taken in again once it can be written"
-    assert "cannot be written" in caplog.text and r.counts["cursor_write_failures"] >= 2
+    r.close()
+    monkeypatch.setattr(os, "replace", real)
+    assert _steps(_all(r)) == [2], "this process knows its place"
+    assert "cannot be written" in caplog.text and r.counts["cursor_failures"] == 2
+
+
+def test_without_the_cursor_at_zero_nothing_is_cut(conduit, monkeypatch):
+    write, tract, cursor = conduit
+    write(1)
+    r = MindConduitReader()
+    real, seen = r._store_cursor, []
+
+    def store(offset, **k):
+        if k.get("cutting"):
+            seen.append((offset, k["sync"], os.path.getsize(tract)))
+            return False
+        return real(offset, **k)
+    monkeypatch.setattr(r, "_store_cursor", store)
+    size = os.path.getsize(tract)
+    assert _steps(_all(r)) == [1] and os.path.getsize(tract) == size and seen == [(0, True, size)], "first the cursor, synced, then the cut"
 
 
 # ---------------------------------------------------------------- damage: every byte is named
@@ -242,8 +302,27 @@ def test_a_torn_tail_is_counted_and_does_not_keep_the_file_full(conduit, caplog)
     with caplog.at_level("WARNING", logger="elmer.mind_conduit"):
         assert _steps(_all(r)) == [1]
     assert r.counts["frames_cut_short"] == 1 and r.counts["bytes_passed_over"] == 40 and os.path.getsize(tract) == 0
+    assert "40 bytes at %d were passed over" % one in caplog.text
     write(3)
     assert _steps(_all(r)) == [3]
+
+
+def test_a_tail_that_was_repaired_meanwhile_is_not_cut_away_with_the_entry_in_its_place(conduit):
+    """The wheel's first append cuts a torn tail off and writes its frame there: it may have exactly the tail's length."""
+    write, tract, cursor = conduit
+    write(1)
+    one = os.path.getsize(tract)
+    write(2)
+    whole = open(tract, "rb").read()
+    _corrupt(tract, one + 60, b"\xff\xff")                                   # damage of a whole frame's length at the end
+    r = MindConduitReader()
+    r.begin()
+    for f in r.frames():
+        r.ack(f)
+    _corrupt(tract, 0, whole)                                                # an entry of the same length stands there now
+    assert r.finish() is False and os.path.getsize(tract) == len(whole)
+    r.close()
+    assert _steps(_all(r)) == [2] and r.counts["bytes_passed_over"] == 0
 
 
 def test_a_whole_frame_the_wheel_does_not_decode_is_named(conduit):
@@ -285,7 +364,7 @@ def test_an_append_that_arrives_inside_the_emptying_is_never_lost(conduit, monke
         t = threading.Thread(target=write, args=(2,))
         t.start()
         time.sleep(0.3)                                                      # the wheel's append is waiting for this lock
-        waited.append(t.is_alive())                                          # (asserted outside: empty() lets no exception out)
+        waited.append(t.is_alive())                                          # (asserted outside: finish() lets no exception out)
         real(fd, n)
     monkeypatch.setattr(os, "ftruncate", cut)
     assert _steps(_all(r)) == [1]
@@ -299,10 +378,12 @@ def test_what_was_appended_after_the_last_read_is_never_cut(conduit):
     write, tract, cursor = conduit
     write(1)
     r = MindConduitReader()
-    for f in r.frames(r.begin()):
+    r.begin()
+    for f in r.frames():
         r.ack(f)
     write(2)                                                                 # between the last read and the emptying
-    assert r.empty(r.position) is False and r.counts["emptied"] == 0
+    assert r.finish() is False and r.counts["emptied"] == 0
+    r.close()
     assert _steps(_all(r)) == [2] and r.counts["bytes_passed_over"] == 0
 
 

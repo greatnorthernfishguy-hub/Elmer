@@ -3,6 +3,8 @@ Tests: the mind's fired-node vectors, read off its conduit, reach Elmer's ONE ex
 Elmer's existing River intake, behind the Cricket rim (brief conduit1229, Executive addenda 3, 6 and 7).
 
 # ---- Changelog ----
+# [2026-12-30 02:13] DudeMan CC (laptop; brief conduit1229 addendum 20; outside review 2) -- what is passed and what stops everything; the save verified by
+#   the file's own count; no teardown under a live worker. The retry file's tests went with it. Real restarts: tests/test_conduit_lives.py.
 # [2026-12-29 22:48] DudeMan CC (laptop; brief conduit1229 addendum 18 A) -- Elmer's own save: on the pulse, only when new, a failure said
 # [2026-12-29 22:40] DudeMan CC (laptop; brief conduit1229 addendum 17 point 1) -- the retry file: every entry failing, one poisoned, one that recovers,
 #   an exit at each step of the move
@@ -40,7 +42,6 @@ import types
 import numpy as np
 import pytest
 
-import core.mind_conduit as elmer_mind_conduit                 # noqa: E402
 import elmer_hook                                              # noqa: E402
 from elmer_hook import ElmerHook                               # noqa: E402
 from core.proto_brain_socket import ProtoUniBrainSocket        # noqa: E402
@@ -178,9 +179,9 @@ def test_twenty_two_of_anything_is_not_the_rim(rig, tmp_path, monkeypatch, caplo
     size, nodes = os.path.getsize(write.tract), eco._ng.node_count()
     with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
         hook._pulse_cycle(), hook._pulse_cycle()
-    assert "NOT WHOLE" in caplog.text and "1 of its 22 entries" in caplog.text
+    assert "NOTHING is taken in" in caplog.text and "1 of its 22 entries" in caplog.text
     st = hook._conduit_status()
-    assert st["vectors_refused"] == 5, "counted once, however many pulses it waits"
+    assert st["passes_refused"] == 2 and st["bytes_not_yet_taken_in"] == size, "nothing taken, nothing moved"
     assert eco._ng.node_count() == nodes and os.path.getsize(write.tract) == size, "not deposited, and still in the file"
     assert _newest(sock) == 1, "the body still hears it: the rim bounds what is taken out, not what is perceived"
 
@@ -260,222 +261,95 @@ def test_what_cannot_be_deposited_is_named(rig, caplog):
         assert text in caplog.text
 
 
-# ---------------------------------------------------------------- nothing acknowledged is lost
+# ---------------------------------------------------------------- what is passed, and what stops everything (addendum 20 C)
 
-def test_an_exit_between_the_read_and_the_intake_loses_nothing(rig):
-    write, sock, eco, hook, calls = rig
-    write(1, [_far(i) for i in range(4)])
-    for _ in hook._conduit.frames(hook._conduit.begin()):       # read, and the process ends before the intake
-        pass
-    again = _make_hook(eco, sock)
-    again._pulse_cycle()
-    assert len(calls) == 4 and again._conduit_status()["entries_reread_after_an_exit"] == 0
-
-
-def test_an_exit_inside_an_entry_repeats_that_entry_only_and_counts_it(rig, monkeypatch, caplog):
-    write, sock, eco, hook, calls = rig
-    write(1, [_far(i) for i in range(3)]), write(2, [_far(10 + i) for i in range(4)]), write(3, [_far(20)])
-    spied = eco.record_outcome
-
-    def dies_at_the_sixth(**kw):
-        if len(calls) == 5:
-            raise SystemExit                                    # the process ends: two of entry 2's four are in
-        return spied(**kw)
-    monkeypatch.setattr(eco, "record_outcome", dies_at_the_sixth)
-    with pytest.raises(SystemExit):
-        hook._pulse_cycle()
-    monkeypatch.setattr(eco, "record_outcome", spied)
-    again = _make_hook(eco, sock)
-    with caplog.at_level(logging.WARNING):
-        again._pulse_cycle()
-    assert len(calls) == 5 + 4 + 1, "entry 1 not again, entry 2 whole again, entry 3 once"
-    assert again._conduit_status()["entries_reread_after_an_exit"] == 1 and "may reinforce twice" in caplog.text
-
-
-def _poison(eco, monkeypatch, bad, calls):
+def _raises_on(eco, monkeypatch, bad):
     spied, tried = eco.record_outcome, []
 
-    def raises(**kw):
-        if np.array_equal(kw["embedding"], bad):
+    def f(**kw):
+        if bad is None or np.array_equal(kw["embedding"], bad):
             tried.append(1)
-            raise ValueError("poison")
+            raise ValueError("refused")
         return spied(**kw)
-    monkeypatch.setattr(eco, "record_outcome", raises)
+    monkeypatch.setattr(eco, "record_outcome", f)
     return spied, tried
 
 
-def _quarantined(tract):
-    import msgpack
-    import ng_tract
-    p = tract + ".quarantine"
-    return [msgpack.unpackb(bytes(e.raw()), raw=False)["timestep"] for e in ng_tract.TractReader(open(p, "rb").read())] if os.path.exists(p) else []
-
-
-def _book(tract):
-    p = tract + ".retries"
-    return json.load(open(p)) if os.path.exists(p) else {}
-
-
-def test_one_poisoned_entry_waits_for_nobody_and_is_quarantined_whole(rig, monkeypatch, caplog):
-    write, sock, eco, hook, calls = rig
-    monkeypatch.delenv("CC_NG_DRAIN_MAX_RETRIES", raising=False)
-    write(1, [_far(1), _far(2)])
-    before = os.path.getsize(write.tract)
-    write(2, [_far(10), _far(11), _far(12)])
-    poisoned = open(write.tract, "rb").read()[before:]
-    for t in (3, 4):
-        write(t, [_far(t * 100 + i) for i in range(4)])
-    _spied, tried = _poison(eco, monkeypatch, _far(11), calls)
-    with caplog.at_level(logging.ERROR):
-        hook._pulse_cycle()
-        assert len(calls) == 2 + 2 + 8 and _newest(sock) == 4, "every good entry is in at once, and the poisoned one's two good vectors"
-        assert os.path.getsize(write.tract) == 0 and open(write.tract + ".retry", "rb").read() == poisoned, "WHOLE, in the retry file"
-        for n in range(2, 6):
-            hook._pulse_cycle()
-            assert len(tried) == n and _quarantined(write.tract) == []
-        hook._pulse_cycle()                                     # the gateway drain's limit: 5 retries after the first try
-    assert len(tried) == 6 and len(calls) == 12, "one try a pulse; what is in is never deposited again"
-    assert open(write.tract + ".quarantine", "rb").read() == poisoned and not os.path.exists(write.tract + ".retry") and _book(write.tract) == {}
-    st = hook._conduit_status()
-    assert (st["entries_acknowledged"], st["entries_moved_to_retry"], st["retries_failed"], st["entries_quarantined"]) == (3, 1, 5, 1)
-    assert "failed 6 times" in caplog.text and "ValueError: poison" in caplog.text and "the entry at %d " % before in caplog.text
-
-
-def test_every_entry_failing_the_reader_keeps_pace_and_the_conduit_does_not_fill(rig, monkeypatch):
-    write, _sock, eco, hook, _calls = rig
-    monkeypatch.delenv("CC_NG_DRAIN_MAX_RETRIES", raising=False)
-    monkeypatch.setattr(eco, "record_outcome", lambda **kw: (_ for _ in ()).throw(ValueError("all of them")))
-    t, waiting = 0, []
-    for _pulse in range(12):
-        for _ in range(13):                                     # the live mind's steps in one resting pulse
-            t += 1
-            write(t, [_far(t), _far(t + 1000)])
-        hook._pulse_cycle()
-        assert os.path.getsize(write.tract) == 0, "the conduit is read to its end and emptied at every pulse"
-        waiting.append(hook._conduit_status()["entries_waiting_in_the_retry_file"])
-    assert waiting[4:] == [65] * 8, "five pulses' worth waits; it does not grow"
-    st = hook._conduit_status()
-    assert st["entries_quarantined"] == t - 65 and sorted(_quarantined(write.tract)) == list(range(1, t - 65 + 1)), "nothing thrown away"
-
-
-def test_a_retried_entry_that_succeeds_later_is_deposited_once_also_across_an_exit(rig, monkeypatch):
-    write, sock, eco, hook, calls = rig
-    write(1, [_far(i) for i in range(5)]), write(2, [_far(50)])
-    spied, tried = _poison(eco, monkeypatch, _far(2), calls)
-    hook._pulse_cycle(), hook._pulse_cycle()
-    assert len(calls) == 5 and len(tried) == 2, "the four and entry 2; only the owed one is offered again"
-    again = _make_hook(eco, sock)                               # the process ended: the book is on disk
-    monkeypatch.setattr(eco, "record_outcome", spied)
-    again._pulse_cycle(), again._pulse_cycle()
-    got = sorted(float(c[0][0]) for c in calls)
-    assert got == sorted(float(_far(i)[0]) for i in (0, 1, 2, 3, 4, 50)), "each vector exactly once"
-    st = again._conduit_status()
-    assert st["entries_taken_in_on_a_retry"] == 1 and st["retry_bytes"] == 0 and _book(write.tract) == {} and _quarantined(write.tract) == []
-
-
-@pytest.mark.parametrize("where", ["_append", "ack", "settle_retries"])
-def test_an_exit_at_any_step_of_the_move_neither_loses_nor_repeats(rig, monkeypatch, where):
-    write, sock, eco, hook, calls = rig
-    write(1, [_far(1), _far(2)])
-    spied, _tried = _poison(eco, monkeypatch, _far(2), calls)
-    if where == "settle_retries":
-        hook._pulse_cycle()
-        monkeypatch.setattr(eco, "record_outcome", spied)
-    real = getattr(hook._conduit, where)
-
-    def ends(*a, **k):
-        if where == "_append":
-            real(*a, **k)                                       # the frame is in the retry file; the book does not say so yet
-        raise SystemExit
-    monkeypatch.setattr(hook._conduit, where, ends)
-    with pytest.raises(SystemExit):
-        hook._pulse_cycle()
-    monkeypatch.setattr(eco, "record_outcome", spied)
-    again = _make_hook(eco, sock)
-    for _ in range(3):
-        again._pulse_cycle()
-    assert sorted(float(c[0][0]) for c in calls) == sorted(float(_far(i)[0]) for i in (1, 2))
-    assert os.path.getsize(write.tract) == 0 and not os.path.exists(write.tract + ".retry") and _book(write.tract) == {}
-
-
-def test_the_tries_are_counted_across_a_restart_and_by_the_gateways_own_key(rig, monkeypatch):
-    write, sock, eco, hook, calls = rig
-    monkeypatch.setenv("CC_NG_DRAIN_MAX_RETRIES", "2")
-    write(1, [_far(11)]), write(2, [_far(5)])
-    _poison(eco, monkeypatch, _far(11), calls)
-    hook._pulse_cycle(), hook._pulse_cycle()
-    assert _quarantined(write.tract) == []
-    _make_hook(eco, sock)._pulse_cycle()
-    assert _quarantined(write.tract) == [1] and len(calls) == 1
-    for raw, n in (("0", 5), ("-1", 5), ("many", 5), ("", 5), ("7", 7)):
-        monkeypatch.setenv("CC_NG_DRAIN_MAX_RETRIES", raw)
-        assert elmer_mind_conduit.max_retries() == n
-
-
-def test_with_no_substrate_nothing_is_taken_and_nothing_is_counted_against_an_entry(rig, monkeypatch, caplog):
-    write, _sock, eco, hook, calls = rig
-    write(1, [_far(1), _far(11)])
-    spied, _tried = _poison(eco, monkeypatch, _far(11), calls)
-    hook._pulse_cycle()                                         # one entry waits in the retry file, one try counted
-    write(2, [_far(2)])
-    size = os.path.getsize(write.tract)
-    for gone in ("the ecosystem", "its NG-Lite"):
-        if gone == "the ecosystem":
-            hook._engine._ecosystem = None
-        else:
-            hook._engine._ecosystem = eco
-            monkeypatch.setattr(eco, "record_outcome", lambda **kw: {})
-        with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
-            for _ in range(9):
-                hook._pulse_cycle()
-        assert os.path.getsize(write.tract) == size and [v["tries"] for v in _book(write.tract).values()] == [1], gone
-    monkeypatch.setattr(eco, "record_outcome", spied)
-    hook._pulse_cycle()
-    assert len(calls) == 3 and os.path.getsize(write.tract) == 0 and _quarantined(write.tract) == []
-
-
-def test_a_retry_file_that_cannot_be_written_throws_nothing_away(rig, monkeypatch, caplog):
-    write, _sock, eco, hook, calls = rig
-    write(1, [_far(1), _far(11)])
-    os.makedirs(write.tract + ".retry")
-    _poison(eco, monkeypatch, _far(11), calls)
-    size = os.path.getsize(write.tract)
-    with caplog.at_level(logging.ERROR):
-        for _ in range(3):
-            hook._pulse_cycle()
-    assert os.path.getsize(write.tract) == size and len(calls) == 1 and "it stays where it is" in caplog.text
-    assert hook._conduit.counts["retry_file_failures"] >= 3
-
-
-def test_the_retries_take_only_the_time_the_pulse_has_left_and_rotate(rig, monkeypatch):
-    write, _sock, eco, hook, _calls = rig
-    seen = []
-    monkeypatch.setattr(eco, "record_outcome", lambda **kw: (seen.append(float(kw["embedding"][0])), time.sleep(0.03), 1 / 0))
-    for t in range(1, 9):
-        write(t, [_far(t)])
-    hook._resting_interval = 30.0
-    hook._pulse_cycle()
-    first, seen[:] = list(seen), []
-    hook._resting_interval = 0.2                                # 0.1 s a pulse: about three or four offers
-    hook._pulse_cycle()
-    one = list(seen)
-    hook._pulse_cycle()
-    assert 1 <= len(one) < 8 and seen == (first + one)[:len(seen)] and seen[len(one)] == first[len(one)], "those not reached come first"
-
-
-def test_an_entry_that_cannot_be_unpacked_or_deposited_is_quarantined_not_dropped(rig, monkeypatch):
+def test_an_entry_whose_fault_is_its_own_is_said_and_passed(rig, caplog):
     import ng_tract
     write, _sock, _eco, hook, calls = rig
-    monkeypatch.setenv("CC_NG_DRAIN_MAX_RETRIES", "1")
     ng_tract.deposit_topology(b"\xc1 not msgpack", "neurograph", [write.tract])
-    write(2, [_far(1), np.full(DIM, np.nan)])
+    write(2, [_far(1), np.full(DIM, np.nan), np.zeros(DIM), np.ones(5)])
     write(3, [_far(2)])
-    hook._pulse_cycle()
-    assert len(calls) == 2, "the good vectors are in at the first pulse"
-    hook._pulse_cycle(), hook._pulse_cycle()
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        hook._pulse_cycle()
     st = hook._conduit_status()
-    assert len(calls) == 2 and st["entries_quarantined"] == 2 and st["entries_acknowledged"] == 1 and st["vectors_unusable"] == 1
+    assert len(calls) == 2 and os.path.getsize(write.tract) == 0, "the good vectors are in; nothing waits"
+    assert st["entries_not_unpackable"] == 1 and st["vectors_unusable"] == 3 and st["passes_stalled"] == 0
+    assert "cannot be unpacked" in caplog.text and "failed the check before the intake" in caplog.text
+    assert sorted(os.listdir(os.path.dirname(write.tract))) == ["proto_unibrain.cursor", "proto_unibrain.tract"], "nothing is parked"
 
+
+def test_an_intake_that_refuses_a_checked_entry_moves_nothing_and_says_since_when(rig, monkeypatch, caplog):
+    write, sock, eco, hook, calls = rig
+    write(1, [_far(1)])
+    before = os.path.getsize(write.tract)
+    write(2, [_far(10), _far(11), _far(12)]), write(3, [_far(30)])
+    size = os.path.getsize(write.tract)
+    spied, tried = _raises_on(eco, monkeypatch, _far(11))
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        for _ in range(4):
+            hook._pulse_cycle()
+    st = hook._conduit_status()
+    assert len(calls) == 3 and len(tried) == 4, "entry 1 and the two good ones, each once"
+    assert os.path.getsize(write.tract) == size and hook._conduit.position == before and st["passes_stalled"] == 4
+    assert st["stalled_for_s"] is not None and "refuses 1 checked vectors of the entry at %d" % before in caplog.text
+    monkeypatch.setattr(eco, "record_outcome", spied)
+    hook._pulse_cycle()
+    st = hook._conduit_status()
+    assert len(calls) == 5 and os.path.getsize(write.tract) == 0 and st["stalled_for_s"] is None and _newest(sock) == 3
+
+
+def test_a_broken_elmer_never_empties_the_conduit_at_real_entry_sizes(rig, monkeypatch):
+    write, _sock, eco, hook, calls = rig
+    for t in range(1, 6):
+        write(t, [_far(t * 1000 + i) for i in range(117)])       # the live mind's 90th percentile
+    size = os.path.getsize(write.tract)
+    _raises_on(eco, monkeypatch, None)
+    for _ in range(3):
+        hook._pulse_cycle()
+    assert os.path.getsize(write.tract) == size > 1_500_000 and hook._conduit.counts["entries_acknowledged"] == 0
+
+
+def test_with_no_substrate_nothing_is_taken_and_nothing_moves(rig, monkeypatch, caplog):
+    write, _sock, eco, hook, calls = rig
+    write(1, [_far(1)])
+    size = os.path.getsize(write.tract)
+    hook._engine._ecosystem = None
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        hook._pulse_cycle()
+        assert hook._on_river_events([{"embedding": _far(1)}]) != []
+    hook._engine._ecosystem = eco
+    spied = eco.record_outcome
+    monkeypatch.setattr(eco, "record_outcome", lambda **kw: {})   # the ecosystem's answer when it holds no NG-Lite
+    hook._pulse_cycle()
+    assert os.path.getsize(write.tract) == size and hook._conduit.position == 0 and "there is no substrate instance" in caplog.text
+    monkeypatch.setattr(eco, "record_outcome", spied)
+    hook._pulse_cycle()
+    assert len(calls) == 1 and os.path.getsize(write.tract) == 0
+
+
+def test_a_body_that_cannot_take_the_entry_is_named_and_the_vectors_are_in(rig, caplog):
+    write, sock, _eco, hook, calls = rig
+    sock.offer_entry = lambda e: 1 / 0
+    write(1, [_far(1)])
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        hook._pulse_cycle()
+    st = hook._conduit_status()
+    assert len(calls) == 1 and st["body_offers_failed"] == 1 and st["pass_failures"] == 0 and "could not be given to the body" in caplog.text
+
+
+# ---------------------------------------------------------------- Elmer's own save
 
 def _on_disk(tmp_path):
     """How many outcomes and nodes the state file on disk holds, read by a fresh NG-Lite."""
@@ -488,19 +362,26 @@ def _on_disk(tmp_path):
 
 def test_after_deposits_and_one_pulse_the_state_file_holds_them(rig, tmp_path):
     write, _sock, eco, hook, _calls = rig
-    assert hook._conduit_status()["substrate_last_saved_s_ago"] is None, "never"
     hook._pulse_cycle()
-    assert not (tmp_path / "elmer_ng_state.msgpack").exists(), "nothing new, no save"
+    assert not (tmp_path / "elmer_ng_state.msgpack").exists(), "nothing learned, no save"
     write(1, [_far(i) for i in range(6)])
     hook._pulse_cycle()
     assert _on_disk(tmp_path) == (6, 28)
     st = hook._conduit_status()
-    assert (st["substrate_saves"], st["substrate_save_failures"], st["deposits_since_the_last_save"]) == (1, 0, 0)
-    assert 0 <= st["substrate_last_saved_s_ago"] < 60 and st["substrate_save_ms_max"] > 0 and "since its last save" in st["a_crash_loses"]
+    assert (st["substrate_saves"], st["substrate_save_failures"], st["outcomes_since_the_last_save"]) == (1, 0, 0)
+    assert 0 <= st["last_verified_save_s_ago"] < 60 and st["substrate_save_ms_max"] > 0
     eco.record_outcome(embedding=_far(90), target_id="a text turn", success=True)
-    assert hook._conduit_status()["deposits_since_the_last_save"] == 1
+    assert hook._conduit_status()["outcomes_since_the_last_save"] == 1
     hook._pulse_cycle()
     assert _on_disk(tmp_path)[0] == 7, "from any source, not the conduit's only"
+
+
+def test_what_a_text_turn_taught_before_the_first_pulse_is_saved_by_it(rig, tmp_path):
+    """Review 2 V1: the first pulse took the count it found for the count that was loaded."""
+    _write, _sock, eco, hook, _calls = rig
+    eco.record_outcome(embedding=_far(1), target_id="a text turn", success=True)
+    hook._pulse_cycle()
+    assert _on_disk(tmp_path)[0] == 1
 
 
 def test_nothing_new_no_save(rig, monkeypatch):
@@ -515,22 +396,39 @@ def test_nothing_new_no_save(rig, monkeypatch):
     assert len(saves) == 1
 
 
-def test_a_save_that_fails_is_said_and_counted_and_the_next_pulse_tries_again(rig, monkeypatch, tmp_path, caplog):
+def test_a_failed_save_is_not_taken_for_one_though_the_file_changes(rig, monkeypatch, tmp_path, caplog):
     write, _sock, eco, hook, _calls = rig
-    real = eco._ng.save
-    monkeypatch.setattr(eco._ng, "save", lambda _p: (_ for _ in ()).throw(OSError("disk full")))   # the vendored save() swallows it
-    write(1, [_far(1), _far(2)])
+    write(1, [_far(1)])
+    hook._pulse_cycle()
+    path, real = tmp_path / "elmer_ng_state.msgpack", eco._ng.save
+
+    def fails_while_someone_touches_it(_p):
+        os.utime(path)                                          # review 2 V1: a different writer changes the file meanwhile
+        raise OSError("disk full")                              # the vendored save() swallows it
+    monkeypatch.setattr(eco._ng, "save", fails_while_someone_touches_it)
+    write(2, [_far(2), _far(3)])
     with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
         hook._pulse_cycle(), hook._pulse_cycle()
     st = hook._conduit_status()
-    assert st["substrate_save_failures"] == 2 and st["substrate_saves"] == 0 and st["deposits_since_the_last_save"] == 2
-    assert "was NOT saved" in caplog.text and st["substrate_last_saved_s_ago"] is None
+    assert (st["substrate_saves"], st["substrate_save_failures"], st["outcomes_since_the_last_save"]) == (1, 2, 2)
+    assert "was NOT saved" in caplog.text and "the last verified save:" in caplog.text
     monkeypatch.setattr(eco._ng, "save", real)
     hook._pulse_cycle()
-    assert _on_disk(tmp_path)[0] == 2 and hook._conduit_status()["deposits_since_the_last_save"] == 0
+    assert _on_disk(tmp_path)[0] == 3 and hook._conduit_status()["outcomes_since_the_last_save"] == 0
 
 
-def test_the_save_is_not_in_the_conduits_share_and_runs_after_a_cut_pass(rig, monkeypatch, tmp_path):
+def test_a_file_that_holds_more_than_this_substrate_is_not_written_over(rig, tmp_path, caplog):
+    _write, _sock, eco, hook, _calls = rig
+    for i in range(3):
+        eco.record_outcome(embedding=_far(i), target_id="t", success=True)
+    eco.save()
+    eco._ng._total_outcomes = 1                                 # as after a load that did not take the file
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        assert hook._save_own_substrate() is False
+    assert _on_disk(tmp_path)[0] == 3 and "not written over" in caplog.text
+
+
+def test_the_save_runs_after_a_pass_that_was_cut(rig, monkeypatch, tmp_path):
     write, _sock, eco, hook, calls = rig
     for t in range(1, 31):
         write(t, [_far(t)])
@@ -541,15 +439,97 @@ def test_the_save_is_not_in_the_conduits_share_and_runs_after_a_cut_pass(rig, mo
     assert hook._conduit_status()["passes_ended_by_their_time"] == 1 and _on_disk(tmp_path)[0] == len(calls) < 30
 
 
-def test_the_stop_saves_the_last_stretch_before_the_engine_is_torn_down(rig, tmp_path):
-    write, _sock, _eco, hook, calls = rig
-    write(1, [_far(1), _far(2), _far(3)])
-    hook._take_in_conduit()                                     # taken in, and the process is told to stop before the pulse's save
-    held = []
-    hook._engine.stop = lambda: held.append(_on_disk(tmp_path)[0])
-    hook.stop()
-    assert held == [3], "on disk before the engine's own, long, stop begins"
+# ---------------------------------------------------------------- the stop: nothing is torn down under a live worker
 
+def _engine(eco, drain=None, monitor_ends=True):
+    """Elmer's real engine's stop(), on made-up workers and sockets."""
+    e = ElmerEngine.__new__(ElmerEngine)
+    e._started, e._starting, e._ecosystem = True, False, eco
+    e.did = []
+    e._brain_drain_running, e._brain_drain_thread, e._brain_drain_wake = drain is not None, drain, threading.Event()
+    e._brain_switcher = types.SimpleNamespace(stop=lambda: (e.did.append("switcher"), monitor_ends)[1])
+    e._socket_manager = types.SimpleNamespace(unload_all=lambda: e.did.append("unload"), get_socket=lambda _i: None)
+    e._load_constitutional_embeddings = ElmerEngine._load_constitutional_embeddings
+    return e
+
+
+def test_a_stop_with_every_worker_ended_saves_unloads_and_says_true(rig, tmp_path):
+    write, _sock, eco, hook, _calls = rig
+    write(1, [_far(1), _far(2)])
+    hook._take_in_conduit()                                     # taken in, and told to stop before the pulse's save
+    hook._engine = _engine(eco)
+    assert hook.stop() is True and hook._engine.did == ["switcher", "unload"] and _on_disk(tmp_path)[0] == 2
+
+
+def test_a_pulse_that_will_not_end_nothing_is_saved_and_nothing_torn_down(rig, monkeypatch, caplog, tmp_path):
+    _write, _sock, eco, hook, _calls = rig
+    monkeypatch.setattr(elmer_hook, "_STOP_WAIT_S", 0.3)
+    go = threading.Event()
+    hook._pulse_thread = threading.Thread(target=lambda: go.wait(30), name="elmer-pulse", daemon=True)
+    hook._pulse_thread.start()
+    eco.record_outcome(embedding=_far(1), target_id="t", success=True)
+    hook._engine = _engine(eco)
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        assert hook.stop() is False
+    go.set()
+    assert hook._engine.did == [] and not (tmp_path / "elmer_ng_state.msgpack").exists() and hook._engine._started
+    assert "nothing is saved and nothing torn down" in caplog.text and "the last verified save of its substrate: none in this process" in caplog.text
+
+
+@pytest.mark.parametrize("who", ["the brain load", "the body's drain", "the switcher's monitor"])
+def test_a_worker_of_the_body_that_will_not_end_the_substrate_is_saved_and_the_body_left(rig, monkeypatch, caplog, tmp_path, who):
+    _write, _sock, eco, hook, _calls = rig
+    monkeypatch.setattr(elmer_hook, "_STOP_WAIT_S", 0.3)
+    go = threading.Event()
+    stuck = threading.Thread(target=lambda: go.wait(60), name="stuck", daemon=True)
+    stuck.start()
+    if who == "the brain load":
+        hook._brains_thread = stuck
+    hook._engine = _engine(eco, drain=stuck if who == "the body's drain" else None, monitor_ends=who != "the switcher's monitor")
+    eco.record_outcome(embedding=_far(1), target_id="t", success=True)
+    with caplog.at_level(logging.ERROR):
+        assert hook.stop() is False
+    go.set()
+    assert "unload" not in hook._engine.did and _on_disk(tmp_path)[0] == 1, "saving is not tearing down"
+    assert "not unloaded under it" in caplog.text or "no unload, no weights written" in caplog.text
+
+
+def test_the_bodys_drain_ends_at_once_from_its_pause(monkeypatch):
+    import runtime.engine as re_
+    e = ElmerEngine.__new__(ElmerEngine)
+    e._brain_drain_running, e._brain_drain_thread, e._brain_buffer_lock = False, None, threading.Lock()
+    e._brain_latest_snapshot = e._brain_latest_context = None
+    ran = threading.Event()
+    e._process_brain_sockets_kissed = lambda *a: ran.set()
+    monkeypatch.setattr(re_, "_commons_arousal", lambda: {})
+    e._start_brain_drain()
+    assert ran.wait(5)
+    time.sleep(0.05)
+    t0 = time.monotonic()
+    assert e._stop_brain_drain() is True and time.monotonic() - t0 < 1.0, "it was asleep for a minute"
+
+
+def test_the_switchers_monitor_ends_at_once_and_a_live_one_is_not_unloaded_under():
+    from core.brain_switcher import BrainSwitcher
+    b = BrainSwitcher.__new__(BrainSwitcher)
+    b._stopping, b._running, b._thresholds, done = threading.Event(), True, types.SimpleNamespace(check_interval=60.0), []
+    b._evaluate_and_switch, b._deactivate_current = lambda: None, lambda: done.append(1)
+    b._monitor_thread = threading.Thread(target=b._monitor_loop, daemon=True)
+    b._monitor_thread.start()
+    time.sleep(0.05)
+    t0 = time.monotonic()
+    assert b.stop() is True and time.monotonic() - t0 < 1.0 and done == [1]
+    b._monitor_thread = types.SimpleNamespace(join=lambda timeout: None, is_alive=lambda: True)
+    assert b.stop() is False and done == [1]
+
+
+def test_the_delayed_brain_load_looks_at_the_stop_after_its_wait():
+    src = open(os.path.join(ROOT, "elmer_hook.py")).read()
+    body = src[src.index("def _delayed_brain_load():"):src.index("self._engine.load_brains()")]
+    assert "if self._shutdown_event.wait(60):" in body and "time.sleep(60)" not in src
+
+
+# ---------------------------------------------------------------- the body
 
 def test_a_replaced_or_absent_body_loses_no_vector(rig):
     write, _sock, _eco, hook, calls = rig
@@ -557,18 +537,6 @@ def test_a_replaced_or_absent_body_loses_no_vector(rig):
     write(1, [_far(1), _far(2)])
     hook._pulse_cycle()
     assert len(calls) == 2 and hook._conduit_status()["passes_without_a_body"] == 1
-
-
-def test_a_stopped_or_empty_engine_takes_nothing_in_and_the_file_keeps_it(rig, caplog):
-    write, _sock, eco, hook, calls = rig
-    write(1, [_far(1)])
-    hook._started = False
-    hook._pulse_cycle()
-    hook._started, hook._engine._ecosystem = True, None
-    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
-        hook._pulse_cycle()
-    assert calls == [] and os.path.getsize(write.tract) > 0 and "NOT WHOLE" in caplog.text
-    assert hook._on_river_events([{"embedding": _far(1)}]) != [] and "there is no substrate instance" in caplog.text
 
 
 # ---------------------------------------------------------------- pacing: a backlog over several pulses
@@ -708,6 +676,15 @@ def test_the_save_is_a_task_of_its_own_never_part_of_the_conduits_pass():
     assert sorted(fn for fn, _ in _calls_of(tree, "_save_own_substrate")) == ["_pulse_cycle", "stop"]
 
 
+def test_nothing_names_a_retry_file_a_quarantine_or_a_book():
+    """Addendum 20 B: removed, not switched off."""
+    for rel in ("elmer_hook.py", os.path.join("core", "mind_conduit.py")):
+        for n in ast.walk(_tree(rel)):
+            for name in (getattr(n, "attr", None), getattr(n, "id", None), getattr(n, "name", None), getattr(n, "value", None)):
+                if isinstance(name, str) and len(name) < 200:
+                    assert not any(w in name.lower() for w in ("quarantine", ".retry", ".retries", "to_retry", "max_retries")), (rel, name)
+
+
 def test_nothing_under_a_text_turn_touches_the_conduit():
     for rel, names in (("elmer_hook.py", ("_module_on_message", "_process_message", "on_message", "_enrich_context")),
                        ("runtime/engine.py", ("process_text",))):
@@ -738,10 +715,10 @@ def test_the_socket_deposits_nothing_and_makes_no_instance():
 
 def test_no_violation_deposit_on_the_river_intake():
     for fn in ast.walk(_tree("elmer_hook.py")):
-        if isinstance(fn, ast.FunctionDef) and fn.name in ("_on_river_events", "_take_in_conduit", "_take_in_frame", "_refuse_conduit", "_deposit_entry"):
+        if isinstance(fn, ast.FunctionDef) and fn.name in ("_on_river_events", "_take_in_conduit", "_take_in_frame", "_refused_by_the_intake", "_only_hear"):
             called = {n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
                       for n in ast.walk(fn) if isinstance(n, ast.Call)}
-            bad = [c for c in called if c.startswith(("deposit", "write_state", "_deposit", "get_commons")) and c != "_deposit_entry"]
+            bad = [c for c in called if c.startswith(("deposit", "write_state", "_deposit", "get_commons"))]
             assert not bad, "%s calls %r" % (fn.name, bad)
 
 

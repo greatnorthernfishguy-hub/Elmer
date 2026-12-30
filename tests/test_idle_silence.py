@@ -51,9 +51,11 @@ def medium(monkeypatch, tmp_path):
                              "predictions_surprised": 0}, use_bin_type=True)
         ng_tract.deposit_topology(raw, "neurograph", [tract])
         reader = MindConduitReader()                       # what the intake does: read, acknowledge, offer the newest
-        for frame in reader.frames(reader.begin()):
+        assert reader.begin()
+        for frame in reader.frames():
             reader.ack(frame)
             sock.offer_entry(frame.entry)
+        reader.close()
 
     return types.SimpleNamespace(add=add)
 
