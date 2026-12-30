@@ -3,6 +3,8 @@ Tests: the mind's fired-node vectors, read off its conduit, reach Elmer's ONE ex
 Elmer's existing River intake, behind the Cricket rim (brief conduit1229, Executive addenda 3, 6 and 7).
 
 # ---- Changelog ----
+# [2026-12-29 22:40] DudeMan CC (laptop; brief conduit1229 addendum 17 point 1) -- the retry file: every entry failing, one poisoned, one that recovers,
+#   an exit at each step of the move
 # [2026-12-29 22:26] DudeMan CC (laptop; brief conduit1229 addendum 16 points 1, 2, 3) -- the quarantine; one reader, by program; the last save in the status
 # [2026-12-29 22:12] DudeMan CC (laptop; brief conduit1229 addendum 15 point 7) -- the hook's own pulse is what runs here
 #   What: _pulse_cycle / _pulse_loop / stop() themselves; an exit between read and intake and inside an entry; a rim of 22
@@ -307,8 +309,13 @@ def _quarantined(tract):
     return [msgpack.unpackb(bytes(e.raw()), raw=False)["timestep"] for e in ng_tract.TractReader(open(p, "rb").read())] if os.path.exists(p) else []
 
 
-def test_one_poisoned_entry_is_quarantined_whole_and_every_good_one_is_taken_in(rig, monkeypatch, caplog):
-    write, _sock, eco, hook, calls = rig
+def _book(tract):
+    p = tract + ".retries"
+    return json.load(open(p)) if os.path.exists(p) else {}
+
+
+def test_one_poisoned_entry_waits_for_nobody_and_is_quarantined_whole(rig, monkeypatch, caplog):
+    write, sock, eco, hook, calls = rig
     monkeypatch.delenv("CC_NG_DRAIN_MAX_RETRIES", raising=False)
     write(1, [_far(1), _far(2)])
     before = os.path.getsize(write.tract)
@@ -318,16 +325,75 @@ def test_one_poisoned_entry_is_quarantined_whole_and_every_good_one_is_taken_in(
         write(t, [_far(t * 100 + i) for i in range(4)])
     _spied, tried = _poison(eco, monkeypatch, _far(11), calls)
     with caplog.at_level(logging.ERROR):
-        for n in range(1, 6):
+        hook._pulse_cycle()
+        assert len(calls) == 2 + 2 + 8 and _newest(sock) == 4, "every good entry is in at once, and the poisoned one's two good vectors"
+        assert os.path.getsize(write.tract) == 0 and open(write.tract + ".retry", "rb").read() == poisoned, "WHOLE, in the retry file"
+        for n in range(2, 6):
             hook._pulse_cycle()
-            assert len(calls) == 4 and _quarantined(write.tract) == [], "try %d: its two good vectors once, nothing behind it yet" % n
-        hook._pulse_cycle()                                     # the gateway drain's rule: 5 retries after the first try
-    assert len(tried) == 6 and len(calls) == 4 + 8, "every good entry is in, in the same pulse as the quarantine"
-    assert open(write.tract + ".quarantine", "rb").read() == poisoned, "WHOLE: its own raw bytes"
+            assert len(tried) == n and _quarantined(write.tract) == []
+        hook._pulse_cycle()                                     # the gateway drain's limit: 5 retries after the first try
+    assert len(tried) == 6 and len(calls) == 12, "one try a pulse; what is in is never deposited again"
+    assert open(write.tract + ".quarantine", "rb").read() == poisoned and not os.path.exists(write.tract + ".retry") and _book(write.tract) == {}
     st = hook._conduit_status()
-    assert (st["entries_quarantined"], st["entries_acknowledged"], st["quarantine_bytes"], st["bytes_not_yet_taken_in"]) == (1, 3, len(poisoned), 0)
-    assert "failed 6 times" in caplog.text and "ValueError: poison" in caplog.text and "at %d " % before in caplog.text
-    assert json.load(open(write.tract + ".retries")) == {}
+    assert (st["entries_acknowledged"], st["entries_moved_to_retry"], st["retries_failed"], st["entries_quarantined"]) == (3, 1, 5, 1)
+    assert "failed 6 times" in caplog.text and "ValueError: poison" in caplog.text and "the entry at %d " % before in caplog.text
+
+
+def test_every_entry_failing_the_reader_keeps_pace_and_the_conduit_does_not_fill(rig, monkeypatch):
+    write, _sock, eco, hook, _calls = rig
+    monkeypatch.delenv("CC_NG_DRAIN_MAX_RETRIES", raising=False)
+    monkeypatch.setattr(eco, "record_outcome", lambda **kw: (_ for _ in ()).throw(ValueError("all of them")))
+    t, waiting = 0, []
+    for _pulse in range(12):
+        for _ in range(13):                                     # the live mind's steps in one resting pulse
+            t += 1
+            write(t, [_far(t), _far(t + 1000)])
+        hook._pulse_cycle()
+        assert os.path.getsize(write.tract) == 0, "the conduit is read to its end and emptied at every pulse"
+        waiting.append(hook._conduit_status()["entries_waiting_in_the_retry_file"])
+    assert waiting[4:] == [65] * 8, "five pulses' worth waits; it does not grow"
+    st = hook._conduit_status()
+    assert st["entries_quarantined"] == t - 65 and sorted(_quarantined(write.tract)) == list(range(1, t - 65 + 1)), "nothing thrown away"
+
+
+def test_a_retried_entry_that_succeeds_later_is_deposited_once_also_across_an_exit(rig, monkeypatch):
+    write, sock, eco, hook, calls = rig
+    write(1, [_far(i) for i in range(5)]), write(2, [_far(50)])
+    spied, tried = _poison(eco, monkeypatch, _far(2), calls)
+    hook._pulse_cycle(), hook._pulse_cycle()
+    assert len(calls) == 5 and len(tried) == 2, "the four and entry 2; only the owed one is offered again"
+    again = _make_hook(eco, sock)                               # the process ended: the book is on disk
+    monkeypatch.setattr(eco, "record_outcome", spied)
+    again._pulse_cycle(), again._pulse_cycle()
+    got = sorted(float(c[0][0]) for c in calls)
+    assert got == sorted(float(_far(i)[0]) for i in (0, 1, 2, 3, 4, 50)), "each vector exactly once"
+    st = again._conduit_status()
+    assert st["entries_taken_in_on_a_retry"] == 1 and st["retry_bytes"] == 0 and _book(write.tract) == {} and _quarantined(write.tract) == []
+
+
+@pytest.mark.parametrize("where", ["_append", "ack", "settle_retries"])
+def test_an_exit_at_any_step_of_the_move_neither_loses_nor_repeats(rig, monkeypatch, where):
+    write, sock, eco, hook, calls = rig
+    write(1, [_far(1), _far(2)])
+    spied, _tried = _poison(eco, monkeypatch, _far(2), calls)
+    if where == "settle_retries":
+        hook._pulse_cycle()
+        monkeypatch.setattr(eco, "record_outcome", spied)
+    real = getattr(hook._conduit, where)
+
+    def ends(*a, **k):
+        if where == "_append":
+            real(*a, **k)                                       # the frame is in the retry file; the book does not say so yet
+        raise SystemExit
+    monkeypatch.setattr(hook._conduit, where, ends)
+    with pytest.raises(SystemExit):
+        hook._pulse_cycle()
+    monkeypatch.setattr(eco, "record_outcome", spied)
+    again = _make_hook(eco, sock)
+    for _ in range(3):
+        again._pulse_cycle()
+    assert sorted(float(c[0][0]) for c in calls) == sorted(float(_far(i)[0]) for i in (1, 2))
+    assert os.path.getsize(write.tract) == 0 and not os.path.exists(write.tract + ".retry") and _book(write.tract) == {}
 
 
 def test_the_tries_are_counted_across_a_restart_and_by_the_gateways_own_key(rig, monkeypatch):
@@ -336,65 +402,75 @@ def test_the_tries_are_counted_across_a_restart_and_by_the_gateways_own_key(rig,
     write(1, [_far(11)]), write(2, [_far(5)])
     _poison(eco, monkeypatch, _far(11), calls)
     hook._pulse_cycle(), hook._pulse_cycle()
-    again = _make_hook(eco, sock)
-    again._pulse_cycle()
+    assert _quarantined(write.tract) == []
+    _make_hook(eco, sock)._pulse_cycle()
     assert _quarantined(write.tract) == [1] and len(calls) == 1
     for raw, n in (("0", 5), ("-1", 5), ("many", 5), ("", 5), ("7", 7)):
         monkeypatch.setenv("CC_NG_DRAIN_MAX_RETRIES", raw)
         assert elmer_mind_conduit.max_retries() == n
 
 
-def test_an_entry_that_recovers_is_taken_in_and_its_tries_are_forgotten(rig, monkeypatch):
+def test_with_no_substrate_nothing_is_taken_and_nothing_is_counted_against_an_entry(rig, monkeypatch, caplog):
     write, _sock, eco, hook, calls = rig
-    write(1, [_far(i) for i in range(5)]), write(2, [_far(50)])
-    spied, _tried = _poison(eco, monkeypatch, _far(2), calls)
-    hook._pulse_cycle(), hook._pulse_cycle()
-    st = hook._conduit_status()
-    assert len(calls) == 4 and st["embeddings_deposited"] == 4 and st["entries_acknowledged"] == 0, "the four not a second time"
+    write(1, [_far(1), _far(11)])
+    spied, _tried = _poison(eco, monkeypatch, _far(11), calls)
+    hook._pulse_cycle()                                         # one entry waits in the retry file, one try counted
+    write(2, [_far(2)])
+    size = os.path.getsize(write.tract)
+    for gone in ("the ecosystem", "its NG-Lite"):
+        if gone == "the ecosystem":
+            hook._engine._ecosystem = None
+        else:
+            hook._engine._ecosystem = eco
+            monkeypatch.setattr(eco, "record_outcome", lambda **kw: {})
+        with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+            for _ in range(9):
+                hook._pulse_cycle()
+        assert os.path.getsize(write.tract) == size and [v["tries"] for v in _book(write.tract).values()] == [1], gone
     monkeypatch.setattr(eco, "record_outcome", spied)
     hook._pulse_cycle()
-    assert len(calls) == 6 and hook._conduit_status()["entries_acknowledged"] == 2 and _quarantined(write.tract) == []
-    assert json.load(open(write.tract + ".retries")) == {}
+    assert len(calls) == 3 and os.path.getsize(write.tract) == 0 and _quarantined(write.tract) == []
 
 
-def test_with_no_substrate_at_all_nothing_is_counted_against_an_entry(rig, monkeypatch, caplog):
+def test_a_retry_file_that_cannot_be_written_throws_nothing_away(rig, monkeypatch, caplog):
     write, _sock, eco, hook, calls = rig
-    write(1, [_far(1)])
-    spied = eco.record_outcome
-    monkeypatch.setattr(eco, "record_outcome", lambda **kw: {})   # the ecosystem's answer when it holds no NG-Lite
-    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
-        for _ in range(9):
-            hook._pulse_cycle()
-    st = hook._conduit_status()
-    assert st["embeddings_deposited"] == 0 and st["entries_quarantined"] == 0 and "not counted against the entry" in caplog.text
-    monkeypatch.setattr(eco, "record_outcome", spied)
-    hook._pulse_cycle()
-    assert len(calls) == 1 and hook._conduit_status()["entries_acknowledged"] == 1
-
-
-def test_a_quarantine_that_cannot_be_written_throws_nothing_away(rig, monkeypatch, caplog):
-    write, _sock, eco, hook, calls = rig
-    monkeypatch.setenv("CC_NG_DRAIN_MAX_RETRIES", "1")
-    write(1, [_far(11)])
-    os.makedirs(write.tract + ".quarantine")
+    write(1, [_far(1), _far(11)])
+    os.makedirs(write.tract + ".retry")
     _poison(eco, monkeypatch, _far(11), calls)
     size = os.path.getsize(write.tract)
     with caplog.at_level(logging.ERROR):
         for _ in range(3):
             hook._pulse_cycle()
-    assert os.path.getsize(write.tract) == size and hook._conduit.counts["quarantine_failures"] == 2 and "it stays in the file" in caplog.text
+    assert os.path.getsize(write.tract) == size and len(calls) == 1 and "it stays where it is" in caplog.text
+    assert hook._conduit.counts["retry_file_failures"] >= 3
+
+
+def test_the_retries_take_only_the_time_the_pulse_has_left_and_rotate(rig, monkeypatch):
+    write, _sock, eco, hook, _calls = rig
+    seen = []
+    monkeypatch.setattr(eco, "record_outcome", lambda **kw: (seen.append(float(kw["embedding"][0])), time.sleep(0.03), 1 / 0))
+    for t in range(1, 9):
+        write(t, [_far(t)])
+    hook._resting_interval = 30.0
+    hook._pulse_cycle()
+    first, seen[:] = list(seen), []
+    hook._resting_interval = 0.2                                # 0.1 s a pulse: about three or four offers
+    hook._pulse_cycle()
+    one = list(seen)
+    hook._pulse_cycle()
+    assert 1 <= len(one) < 8 and seen == (first + one)[:len(seen)] and seen[len(one)] == first[len(one)], "those not reached come first"
 
 
 def test_an_entry_that_cannot_be_unpacked_or_deposited_is_quarantined_not_dropped(rig, monkeypatch):
     import ng_tract
     write, _sock, _eco, hook, calls = rig
     monkeypatch.setenv("CC_NG_DRAIN_MAX_RETRIES", "1")
-    os.makedirs(os.path.dirname(write.tract), exist_ok=True)
     ng_tract.deposit_topology(b"\xc1 not msgpack", "neurograph", [write.tract])
     write(2, [_far(1), np.full(DIM, np.nan)])
     write(3, [_far(2)])
-    for _ in range(5):
-        hook._pulse_cycle()
+    hook._pulse_cycle()
+    assert len(calls) == 2, "the good vectors are in at the first pulse"
+    hook._pulse_cycle(), hook._pulse_cycle()
     st = hook._conduit_status()
     assert len(calls) == 2 and st["entries_quarantined"] == 2 and st["entries_acknowledged"] == 1 and st["vectors_unusable"] == 1
 

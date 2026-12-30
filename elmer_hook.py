@@ -19,6 +19,9 @@ stats() / health():
     and autonomic state.
 
 # ---- Changelog ----
+# [2026-12-29 22:40] DudeMan CC (laptop; brief conduit1229 addendum 17 point 1) -- a failing entry goes to the retry file at once
+#   What: _take_in_frame() moves it (core/mind_conduit.py to_retry()) and goes on; _offer_the_retries(), after the conduit,
+#         offers what waited there when the pulse began; only the vectors still owed are deposited.
 # [2026-12-29 22:26] DudeMan CC (laptop; brief conduit1229 addendum 16 points 1, 3) -- one entry that cannot be taken in no longer stops the conduit
 #   What: an entry with a vector that raises, is unusable, or whose payload cannot be unpacked is tried once a pulse and, by
 #         the gateway drain's rule, moved whole to the quarantine (core/mind_conduit.py failed()). No substrate at all is not
@@ -254,6 +257,7 @@ _RIM_ENTRIES_REQUIRED = 22
 # worked off for a third of the time. At the measured 3.3 ms a vector that is about 6,000 vectors a minute, against the
 # live mind's 1,000. An entry that was begun is finished, so a pass can run over by one entry.
 _CONDUIT_PULSE_SHARE = 0.5
+_NO_ANSWER = "there is no substrate"          # not the entry's failure: it is not counted against it (#1302's distinction)
 _ENTRY_TOPOLOGY = 2                         # the wheel's ENTRY_TOPOLOGY
 _STOP_WAIT_S = 20.0                         # how long stop() waits for the pulse to finish the entry in hand
 
@@ -262,7 +266,6 @@ _CONDUIT_COUNTS = {
     "passes_ended_by_their_time": 0,        # the rest of the backlog stayed in the file for the next pulse
     "passes_cut_by_the_stop": 0, "passes_without_a_body": 0, "passes_refused": 0, "pass_failures": 0,
     "vectors_refused": 0,                   # waiting in the file because the rim is not whole (ERROR); not lost
-    "tries_failed": 0,                      # an entry not taken in whole: tried again, then quarantined (ERROR)
     "fired_nodes": 0, "vectors_missing": 0, "vectors_unusable": 0, "vectors_beyond_the_ids": 0,
     "entries_of_the_older_shape": 0,
 }
@@ -600,7 +603,6 @@ class ElmerHook(OpenClawAdapter):
         self._say = Say(logger)               # at once, then one line a minute per kind
         self._conduit = MindConduitReader()   # the one reader of the mind's conduit (this pulse's thread only)
         self._conduit_counts = dict(_CONDUIT_COUNTS)
-        self._unfinished = None               # (entry, its events not taken in yet, its unusable vectors): tried again first
         self._absorb_cause = None             # what the substrate raised at the last event it did not take in
         self._refused_to = None               # how far a broken rim's refusal has already counted
 
@@ -618,16 +620,17 @@ class ElmerHook(OpenClawAdapter):
         until = t0 + _CONDUIT_PULSE_SHARE * interval
         c, reader = self._conduit_counts, self._conduit
         try:
+            again = reader.retry_length()               # what waits from earlier pulses; not what this one adds
             start = reader.begin()
-            if start is None:
+            if start is None and not again:
                 return
-            broken = self._rim_problem()
+            broken = self._rim_problem()                # no substrate at all is one such problem: nothing is taken, nothing counted
             if broken is not None:
                 self._refuse_conduit(start, until, broken)
                 return
             self._refused_to = None
             newest = None
-            for frame in reader.frames(start):
+            for frame in reader.frames(start) if start is not None else ():
                 if self._shutdown_event.is_set():
                     c["passes_cut_by_the_stop"] += 1
                     break
@@ -639,9 +642,12 @@ class ElmerHook(OpenClawAdapter):
                     c["passes_ended_by_their_time"] += 1
                     break
             else:
-                reader.empty(reader.position)
+                if start is not None:
+                    reader.empty(reader.position)
             if newest is not None:
                 self._offer_to_the_body(newest)
+            if again:
+                self._offer_the_retries(again, until)
         except Exception as exc:
             c["pass_failures"] += 1
             self._say(logging.ERROR, "pass", "Mind conduit: a pass failed (%s: %s); what was not acknowledged stays in the file; "
@@ -662,55 +668,73 @@ class ElmerHook(OpenClawAdapter):
             self._say(logging.WARNING, "other_type", "Mind conduit: an entry of another type at %d was read past; %d so far",
                       frame.start, reader.counts["entries_of_another_type"])
             return reader.ack(frame)
-        key = (frame.start, frame.end, frame.entry.timestamp)
-        if self._unfinished is not None and self._unfinished[0] == key:
-            _key, events, unusable = self._unfinished   # the same entry again: only what was not deposited the last time
-        else:
-            try:
-                events, unusable = self._vectors_of(frame)
-            except Exception as exc:
-                c["tries_failed"] += 1
-                return reader.failed(frame, "it is whole but cannot be unpacked: %s: %s" % (type(exc).__name__, exc))
-        if events:
-            if not reader.hold(frame):
-                return False
-            self._absorb_cause = None
-            left = self._on_river_events(events)
-        else:
-            left = []
-        if not left and not unusable:
-            if self._unfinished is not None:
-                reader.taken_in(frame)
-                self._unfinished = None
+        before = reader.moved_before(frame)
+        if before is not None:
+            return before
+        if not reader.hold(frame):
+            return False
+        owed, cause = self._deposit_entry(frame, None)
+        if cause is None:
             return reader.ack(frame)
-        self._unfinished = (key, left, unusable)
-        c["tries_failed"] += 1
-        if left and self._absorb_cause is None:
+        if cause == _NO_ANSWER:
             self._say(logging.ERROR, "no_answer", "Mind conduit: the entry at %d waits: there is no substrate to take it in. That is not "
                       "counted against the entry", frame.start)
             return False
-        cause = "%d of its vectors raised %s" % (len(left), self._absorb_cause) if left else ""
-        if unusable:
-            cause += "%s%d of its vectors are not finite numbers of the substrate's length" % ("; " if cause else "", unusable)
-        done = reader.failed(frame, cause)
-        if done:
-            self._unfinished = None
-        return done
+        return reader.to_retry(frame, owed, cause)
 
-    def _vectors_of(self, frame: Any) -> tuple:
+    def _deposit_entry(self, frame: Any, only: Optional[list], count: bool = True) -> tuple:
+        """Deposit one entry's vectors (`only` = the places still owed). (places still owed or None, why or None)."""
+        try:
+            events, unusable = self._vectors_of(frame, count)
+        except Exception as exc:
+            return None, "it is whole but cannot be unpacked: %s: %s" % (type(exc).__name__, exc)
+        places = list(range(len(events))) if only is None else [i for i in only if i < len(events)]
+        offered = [events[i] for i in places]
+        self._absorb_cause = None
+        left = {id(e) for e in self._on_river_events(offered)}
+        owed = [i for i in places if id(events[i]) in left]
+        if owed and self._absorb_cause is None:
+            return owed, _NO_ANSWER
+        why = ["%d of its vectors raised %s" % (len(owed), self._absorb_cause)] if owed else []
+        if unusable:
+            why.append("%d of its vectors are not finite numbers of the substrate's length" % unusable)
+        return owed, "; ".join(why) or None
+
+    def _offer_the_retries(self, length: int, until: float) -> None:
+        """Every entry that waited in the retry file when this pulse began is offered once more, after the conduit, in the time
+        the pulse has left (at least one). What there is no time for keeps its place at the front."""
+        reader, offered = self._conduit, []
+        try:
+            for frame, key, line in reader.retries(length):
+                if line.get("done"):
+                    offered.append((frame, key, True))   # done before an exit: only the file was not rewritten yet
+                    continue
+                if self._shutdown_event.is_set():
+                    break
+                owed, cause = self._deposit_entry(frame, line["owed"], count=False)
+                if cause == _NO_ANSWER:
+                    break                               # not counted against it
+                offered.append((frame, key, reader.retried(frame, key, owed, cause)))
+                if time.monotonic() >= until:
+                    break
+        finally:
+            if offered:
+                reader.settle_retries(offered)
+
+    def _vectors_of(self, frame: Any, count: bool = True) -> tuple:
         """(events, how many vectors cannot be deposited): the entry's vectors as River events, in firing order: no target, no
         label, no success: the entry carries none."""
-        c = self._conduit_counts
+        c = self._conduit_counts if count else dict(self._conduit_counts)      # a retry's vectors were counted the first time
         before = dict(c)
         ng = getattr(getattr(self._engine, "_ecosystem", None), "_ng", None)
         vectors = fired_vectors(frame.entry, getattr(ng, "_embedding_dim", None), c)
         for key, text in _NOT_DEPOSITABLE.items():
-            if c[key] > before[key]:
+            if count and c[key] > before[key]:
                 self._say(logging.WARNING, key, "Mind conduit: %d %s on the entry at %d; %d so far", c[key] - before[key], text,
                           frame.start, c[key])
         return [{"embedding": v} for v in vectors], c["vectors_unusable"] - before["vectors_unusable"]
 
-    def _refuse_conduit(self, start: int, until: float, broken: str) -> None:
+    def _refuse_conduit(self, start: Optional[int], until: float, broken: str) -> None:
         """The rim is not whole: nothing is deposited and nothing is acknowledged. The vectors stay in the file.
 
         The body still hears the newest entry (the rim bounds what is taken out as intent, never what is perceived).
@@ -718,6 +742,9 @@ class ElmerHook(OpenClawAdapter):
         """
         c, reader, newest = self._conduit_counts, self._conduit, None
         c["passes_refused"] += 1
+        if start is None:                               # only the retry file waits
+            self._say(logging.ERROR, "rim", "Cricket rim NOT WHOLE: %s. The entries of the retry file are not offered", broken)
+            return
         seen = self._refused_to if self._refused_to is not None and self._refused_to >= start else start
         tally = {k: 0 for k in c}
         for frame in reader.frames(seen):

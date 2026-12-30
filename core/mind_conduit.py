@@ -20,17 +20,21 @@ EVERY BYTE PASSED OVER IS NAMED, with its position. A frame is checked here (mag
 decodes it, because the wheel's reader passes over damage without a word. After damage the next whole, checksum-valid
 frame is looked for; what lies between is counted by kind and said.
 
-AN ENTRY THAT CANNOT BE TAKEN IN does not hold up what is behind it for ever. The gateway drain's own rule (#920,
-cc_ng_organism.drain_ingest_tract): its failed tries are counted in a durable file beside the tract (<tract>.retries, by the
-frame's sha256); after CC_NG_DRAIN_MAX_RETRIES retries (default 5, so 6 tries, one a pulse) its raw bytes are appended WHOLE to
-<tract>.quarantine, append-only and synced, and only then does the cursor move past it. A try that got no answer because
-there is no substrate at all is not the entry's failure and is not counted (#1302).
+AN ENTRY THAT CANNOT BE TAKEN IN HOLDS UP NOTHING. The gateway drain's pattern (#920, cc_ng_organism.drain_ingest_tract), with
+its own limit: the raw frame goes WHOLE and synced to <tract>.retry, and the cursor moves on. Every pulse offers each entry of
+the retry file again, once. After CC_NG_DRAIN_MAX_RETRIES retries (default 5, so 6 tries) it goes whole to <tract>.quarantine
+(append-only). <tract>.retries is the book: by the frame's sha256, how often it was tried and WHICH of its vectors are still
+owed, so a vector that is in is not deposited again. With no substrate at all nothing is taken in and nothing is counted.
 
 Locks: flock(LOCK_SH) while a frame is read, flock(LOCK_EX) while the file is emptied, on the file itself. The wheel's
 append takes LOCK_EX on it and re-checks the inode (ng-tract-rs e848af1, src/tract_write.rs), so no frame is ever seen
 half-written and none is lost to an emptying. A writer without that lock must not be used on this file.
 
 # ---- Changelog ----
+# [2026-12-29 22:40] DudeMan CC (laptop; brief conduit1229 addendum 17 point 1) -- the retry file: a failing entry holds up nothing
+#   What: to_retry(), retries(), retried(), settle_retries() and the book; failed() (tries made in place) is gone.
+#   Why:  while its tries lasted a bad entry held up everything behind it; if all failed, the conduit filled.
+#   How:  the gateway drain's pattern whole. The book also names the vectors still owed: this entry can fail in part.
 # [2026-12-29 22:26] DudeMan CC (laptop; brief conduit1229 addendum 16 point 1) -- an entry that keeps failing goes to a quarantine
 #   What: failed(): tries counted per frame, then the raw frame WHOLE in <tract>.quarantine and the cursor past it.
 #   Why:  one entry that can never be deposited held up everything behind it until the file reached its bound.
@@ -145,12 +149,14 @@ class MindConduitReader:
         self._id = uuid.uuid4().hex                      # this reader's life: a cursor's entry in hand from another is a re-read
         self._head: Optional[str] = None                 # the file's first bytes, as begin() saw them
         self._owed: Optional[Tuple[str, int]] = None     # (head, offset) taken in, but the cursor file could not be written
+        self._book: Optional[Dict[str, Dict[str, Any]]] = None   # <tract>.retries, read once
         self._say = Say(logger)
         self.position = 0                                # acknowledged up to here
         self.counts: Dict[str, int] = {
             "entries_acknowledged": 0, "entries_of_another_type": 0, "entries_reread_after_an_exit": 0,
             "bytes_passed_over": 0, "emptied": 0, "empty_failures": 0, "cursor_write_failures": 0,
-            "cursors_of_another_file": 0, "read_failures": 0, "entries_quarantined": 0, "quarantine_failures": 0, **{k: 0 for k in self.PASSED}}
+            "cursors_of_another_file": 0, "read_failures": 0, "entries_moved_to_retry": 0, "entries_taken_in_on_a_retry": 0,
+            "retries_failed": 0, "entries_quarantined": 0, "retry_file_failures": 0, **{k: 0 for k in self.PASSED}}
 
     # ----------------------------------------------------------------- paths and cursor
 
@@ -263,15 +269,15 @@ class MindConduitReader:
         """Name the entry whose vectors are about to be deposited. False = the cursor cannot be written: deposit nothing."""
         return self._store_cursor(self.position, in_hand=frame.start)
 
-    def ack(self, frame: Frame) -> bool:
-        """This stretch was taken in (or passed over: counted and said here). False = the cursor could not be written."""
+    def ack(self, frame: Frame, moved: bool = False) -> bool:
+        """This stretch was taken in (or passed over: counted and said here; or moved to the retry file). False = the cursor could not be written."""
         if frame.entry is None:
             n = frame.end - frame.start
             self.counts[frame.what] += 1
             self.counts["bytes_passed_over"] += n
             self._say(logging.WARNING, frame.what, "Mind conduit: %d bytes at %d were passed over: %s; %d such places, %d bytes so far",
                       n, frame.start, self.PASSED[frame.what], self.counts[frame.what], self.counts["bytes_passed_over"])
-        else:
+        elif not moved:
             self.counts["entries_acknowledged"] += 1
         self.position = frame.end
         if self._store_cursor(frame.end):
@@ -312,88 +318,177 @@ class MindConduitReader:
         self.position, self._owed = 0, None
         self._store_cursor(0)
 
-    # ----------------------------------------------------------------- an entry that keeps failing
+    # ----------------------------------------------------------------- the retry file, its book, the quarantine
 
-    def failed(self, frame: Frame, cause: str) -> bool:
-        """One more failed try of this entry. True = it was moved to the quarantine and acknowledged: go on behind it.
-        False = it stays where it is and is tried again at the next pulse."""
-        tract, _ = self.paths()
-        raw = self._raw(frame)
-        key, tries = hashlib.sha256(raw).hexdigest(), self._tries()
-        tries[key] = tries.get(key, 0) + 1
-        if tries[key] <= max_retries():
-            self._store_tries(tries)
-            self._say(logging.ERROR, "failing", "Mind conduit: the entry at %d was not taken in (%s): try %d of %d; it is tried again at "
-                      "the next pulse and what is behind it waits", frame.start, cause, tries[key], max_retries() + 1)
-            return False
+    def moved_before(self, frame: Frame) -> Optional[bool]:
+        """None: a new entry. Else it already failed once and the process ended before the cursor passed it: it is (now) in
+        the retry file and acknowledged, without another deposit. False = that could not be written."""
+        if not self.book():
+            return None
+        raw = self._bytes(self.paths()[0], frame.start, frame.end)
+        owed = self.book().get(hashlib.sha256(raw).hexdigest())
+        return None if owed is None else self._move(frame, raw, owed)
+
+    def to_retry(self, frame: Frame, owed: Optional[List[int]], cause: str) -> bool:
+        """The first failed try: the entry goes WHOLE to the retry file and the cursor moves on. `owed` = which of its vectors
+        are not in (None = all: it could not even be unpacked). False = the retry file cannot be written: it stays here."""
+        raw = self._bytes(self.paths()[0], frame.start, frame.end)
+        entry = {"tries": 1, "owed": owed, "moved": False}
+        self.book()[hashlib.sha256(raw).hexdigest()] = entry
+        self._store_book()                               # first: what is already in must not be deposited again after an exit
+        self._say(logging.ERROR, "moved", "Mind conduit: the entry at %d was not taken in (%s): moved whole to the retry file, try 1 of %d; "
+                  "%d moved so far", frame.start, cause, max_retries() + 1, self.counts["entries_moved_to_retry"] + 1)
+        return self._move(frame, raw, entry)
+
+    def _move(self, frame: Frame, raw: bytes, entry: Dict[str, Any]) -> bool:
+        if not entry.get("moved"):
+            if not self._append(self.paths()[0] + ".retry", raw):
+                return False
+            entry["moved"] = True
+            self._store_book()
+            self.counts["entries_moved_to_retry"] += 1
+        return self.ack(frame, moved=True)
+
+    def retry_length(self) -> int:
+        """The retry file's length now: what a pulse offers again is what was there when it began."""
         try:
-            self._quarantine(tract + ".quarantine", raw)
-        except Exception as exc:  # noqa: BLE001 -- never thrown away: it stays in the file
-            self.counts["quarantine_failures"] += 1
-            self._store_tries(tries)
-            self._say(logging.ERROR, "quarantine", "Mind conduit: the entry at %d cannot be written to the quarantine (%s: %s): it stays "
-                      "in the file and holds up what is behind it; %d such failures so far", frame.start, type(exc).__name__, exc,
-                      self.counts["quarantine_failures"])
-            return False
-        self.counts["entries_quarantined"] += 1
-        logger.error("Mind conduit: the entry at %d (%d bytes) failed %d times (%s) and was moved WHOLE to %s.quarantine; %d so far",
-                     frame.start, len(raw), tries.pop(key), cause, tract, self.counts["entries_quarantined"])
-        self._store_tries(tries)
-        self.counts["entries_acknowledged"] -= 1         # ack() counts it; it was not taken in
-        return self.ack(frame)
-
-    def taken_in(self, frame: Frame) -> None:
-        """An entry that had failed before is in: its count of tries goes."""
-        tries = self._tries()
-        if tries and tries.pop(hashlib.sha256(self._raw(frame)).hexdigest(), None) is not None:
-            self._store_tries(tries)
-
-    def _raw(self, frame: Frame) -> bytes:
-        with open(self.paths()[0], "rb") as f:
-            fcntl.flock(f.fileno(), fcntl.LOCK_SH)
-            f.seek(frame.start)
-            return f.read(frame.end - frame.start)
-
-    def _tries(self) -> Dict[str, int]:
-        path = self.paths()[0] + ".retries"
-        try:
-            with open(path) as f:
-                return {str(k): int(v) for k, v in json.load(f).items()}
+            return os.stat(self.paths()[0] + ".retry").st_size
         except FileNotFoundError:
-            return {}
-        except Exception as exc:  # noqa: BLE001
-            self._say(logging.WARNING, "tries", "Mind conduit: %s cannot be read (%s): the tries are counted from zero", path, type(exc).__name__)
-            return {}
+            return 0
 
-    def _store_tries(self, tries: Dict[str, int]) -> None:
+    def retries(self, length: int) -> Iterator[Tuple[Frame, str, Dict[str, Any]]]:
+        """Each entry of the retry file up to `length`, with its key and its line of the book. The caller settles each one."""
+        path = self.paths()[0] + ".retry"
+        with open(path, "rb") as f:
+            pos = 0
+            while pos < length:
+                frame = self._read(f, pos, length)
+                pos = frame.end
+                if frame.entry is None:                  # said and counted as damage on the conduit is
+                    self.counts[frame.what] += 1
+                    self.counts["bytes_passed_over"] += frame.end - frame.start
+                    self._say(logging.WARNING, "retry_damage", "Mind conduit: %d bytes at %d of the retry file were passed over: %s",
+                              frame.end - frame.start, frame.start, self.PASSED[frame.what])
+                    yield frame, "", {"done": True}
+                    continue
+                key = hashlib.sha256(self._bytes(path, frame.start, frame.end)).hexdigest()
+                yield frame, key, self.book().setdefault(key, {"tries": 1, "owed": None, "moved": True})
+
+    def retried(self, frame: Frame, key: str, owed: Optional[List[int]], cause: Optional[str]) -> bool:
+        """How one offer ended. cause None = all of it is in. True = the entry leaves the retry file."""
+        line = self.book()[key]
+        if cause is None:
+            line["done"] = True
+            self.counts["entries_taken_in_on_a_retry"] += 1
+        else:
+            line["tries"], line["owed"] = line["tries"] + 1, owed
+            self.counts["retries_failed"] += 1
+            if line["tries"] > max_retries():
+                path = self.paths()[0]
+                raw = self._bytes(path + ".retry", frame.start, frame.end)
+                if self._append(path + ".quarantine", raw):
+                    line["done"] = True
+                    self.counts["entries_quarantined"] += 1
+                    self._say(logging.ERROR, "quarantined", "Mind conduit: an entry (%d bytes, step written at %.3f) failed %d times (%s) and "
+                              "was moved WHOLE to %s.quarantine; %d so far", len(raw), frame.entry.timestamp, line["tries"], cause, path,
+                              self.counts["entries_quarantined"])
+        self._store_book()                               # per entry: after an exit, what is in is not deposited again
+        return bool(line.get("done"))
+
+    def settle_retries(self, offered: List[Tuple[Frame, str, bool]]) -> None:
+        """After a pulse's offers: the entries that are done leave the file; those that failed again go behind the ones not
+        offered yet. The new file is written whole and synced, then put in place of the old one."""
+        path = self.paths()[0] + ".retry"
+        if not any(gone for _f, _k, gone in offered) and offered and offered[-1][0].end == self.retry_length():
+            return                                       # every entry was offered and stays: nothing to rewrite
+        try:
+            end = offered[-1][0].end if offered else 0
+            with open(path, "rb") as old, open(path + ".tmp", "wb") as new:
+                old.seek(end)
+                while True:
+                    piece = old.read(_PIECE)
+                    if not piece:
+                        break
+                    new.write(piece)
+                for frame, _key, gone in offered:
+                    if not gone:
+                        old.seek(frame.start)
+                        new.write(old.read(frame.end - frame.start))
+                new.flush()
+                os.fsync(new.fileno())
+                left = new.tell()
+            os.replace(path + ".tmp", path)
+            if not left:
+                os.unlink(path)
+        except Exception as exc:  # noqa: BLE001 -- the old file stands; the book knows what is done
+            self.counts["retry_file_failures"] += 1
+            self._say(logging.ERROR, "settle", "Mind conduit: the retry file cannot be rewritten (%s: %s); what is done in it is known and is "
+                      "not deposited again; %d such failures so far", type(exc).__name__, exc, self.counts["retry_file_failures"])
+            return
+        for _frame, key, gone in offered:
+            if gone:
+                self.book().pop(key, None)
+        self._store_book(sync=True)
+
+    @staticmethod
+    def _bytes(path: str, start: int, end: int) -> bytes:
+        with open(path, "rb") as f:
+            f.seek(start)
+            return f.read(end - start)
+
+    def book(self) -> Dict[str, Dict[str, Any]]:
+        if self._book is None:
+            path, self._book = self.paths()[0] + ".retries", {}
+            try:
+                with open(path) as f:
+                    self._book = {str(k): {"tries": int(v["tries"]), "owed": v["owed"], "moved": bool(v.get("moved")),
+                                           "done": bool(v.get("done"))} for k, v in json.load(f).items()}
+            except FileNotFoundError:
+                pass
+            except Exception as exc:  # noqa: BLE001
+                self._say(logging.ERROR, "book", "Mind conduit: %s cannot be read (%s: %s): tries are counted from one, and vectors that are "
+                          "in may be deposited again", path, type(exc).__name__, exc)
+        return self._book
+
+    def _store_book(self, sync: bool = False) -> None:
         path = self.paths()[0] + ".retries"
         try:
             with open(path + ".tmp", "w") as f:
-                json.dump(tries, f)
-                f.flush()
-                os.fsync(f.fileno())
+                json.dump(self.book(), f)
+                if sync:
+                    f.flush()
+                    os.fsync(f.fileno())
             os.replace(path + ".tmp", path)
         except Exception as exc:  # noqa: BLE001
-            self._say(logging.WARNING, "tries_store", "Mind conduit: %s cannot be written (%s: %s): the entry gets extra tries", path,
-                      type(exc).__name__, exc)
+            self.counts["retry_file_failures"] += 1
+            self._say(logging.ERROR, "book_store", "Mind conduit: %s cannot be written (%s: %s): after an exit vectors that are in may be "
+                      "deposited again", path, type(exc).__name__, exc)
 
-    @staticmethod
-    def _quarantine(path: str, raw: bytes) -> None:
-        """Append one raw frame, durably. Append-only; a frame the file already ends with (a crash before the cursor) is not doubled."""
-        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
-        with os.fdopen(fd, "r+b") as f:
-            size = f.seek(0, os.SEEK_END)
-            f.seek(max(0, size - len(raw)))
-            if f.read(len(raw)) != raw:
-                f.seek(0, os.SEEK_END)
-                f.write(raw)
-            f.flush()
-            os.fsync(f.fileno())
-        folder = os.open(os.path.dirname(path), os.O_RDONLY)
+    def _append(self, path: str, raw: bytes) -> bool:
+        """Append one raw frame, durably. A frame the file already ends with (an exit before the next step) is not doubled."""
         try:
-            os.fsync(folder)
-        finally:
-            os.close(folder)
+            new = not os.path.exists(path)
+            fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
+            with os.fdopen(fd, "r+b") as f:
+                size = f.seek(0, os.SEEK_END)
+                f.seek(max(0, size - len(raw)))
+                if f.read(len(raw)) != raw:
+                    f.seek(0, os.SEEK_END)
+                    f.write(raw)
+                f.flush()
+                os.fsync(f.fileno())
+            if new:
+                folder = os.open(os.path.dirname(path), os.O_RDONLY)
+                try:
+                    os.fsync(folder)
+                finally:
+                    os.close(folder)
+            return True
+        except Exception as exc:  # noqa: BLE001 -- never thrown away: the entry stays where it is
+            self.counts["retry_file_failures"] += 1
+            self._say(logging.ERROR, "append", "Mind conduit: an entry cannot be written to %s (%s: %s): it stays where it is; %d such "
+                      "failures so far", path, type(exc).__name__, exc, self.counts["retry_file_failures"])
+            return False
 
     # ----------------------------------------------------------------- frames
 
@@ -464,11 +559,13 @@ class MindConduitReader:
             out.update(file_bytes=0, bytes_not_yet_taken_in=0)
         except OSError as exc:
             out["file_error"] = type(exc).__name__
-        try:
-            out["quarantine_bytes"] = os.stat(self.paths()[0] + ".quarantine").st_size
-        except FileNotFoundError:
-            out["quarantine_bytes"] = 0
-        except OSError as exc:
-            out["quarantine_error"] = type(exc).__name__
+        for name in ("retry", "quarantine"):
+            try:
+                out[name + "_bytes"] = os.stat(self.paths()[0] + "." + name).st_size
+            except FileNotFoundError:
+                out[name + "_bytes"] = 0
+            except OSError as exc:
+                out[name + "_error"] = type(exc).__name__
+        out["entries_waiting_in_the_retry_file"] = sum(1 for v in dict(self._book or {}).values() if not v.get("done"))
         out["max_retries"] = max_retries()
         return out
