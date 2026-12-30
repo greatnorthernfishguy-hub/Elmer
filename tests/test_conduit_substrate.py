@@ -3,6 +3,8 @@ Tests: the mind's fired-node vectors, read off its conduit, reach Elmer's ONE ex
 Elmer's existing River intake, behind the Cricket rim (brief conduit1229, Executive addenda 3, 6 and 7).
 
 # ---- Changelog ----
+# [2026-12-30 05:25] DudeMan CC (laptop; brief conduit1229 addendum 21; outside review 3) -- one guarded save through the stop; a reader's own failure moves
+#   nothing; a slow tail scan ends in its pulse; the body stays while the Tonic uses it
 # [2026-12-30 02:13] DudeMan CC (laptop; brief conduit1229 addendum 20; outside review 2) -- what is passed and what stops everything; the save verified by
 #   the file's own count; no teardown under a live worker. The retry file's tests went with it. Real restarts: tests/test_conduit_lives.py.
 # [2026-12-29 22:48] DudeMan CC (laptop; brief conduit1229 addendum 18 A) -- Elmer's own save: on the pulse, only when new, a failure said
@@ -92,7 +94,7 @@ def _make_hook(eco, sock):
     hook._other = []
     hook._bucket_commons_substrate = lambda: hook._other.append("bucket")
     hook._deposit_health_to_commons = lambda: hook._other.append("health")
-    hook._engine = types.SimpleNamespace(_ecosystem=eco, _socket_manager=_Sockets(sock), stop=lambda: None,
+    hook._engine = types.SimpleNamespace(_ecosystem=eco, _socket_manager=_Sockets(sock), stop=lambda save=True: None,
                                          _load_constitutional_embeddings=ElmerEngine._load_constitutional_embeddings)
     return hook
 
@@ -303,11 +305,61 @@ def test_an_intake_that_refuses_a_checked_entry_moves_nothing_and_says_since_whe
     st = hook._conduit_status()
     assert len(calls) == 3 and len(tried) == 4, "entry 1 and the two good ones, each once"
     assert os.path.getsize(write.tract) == size and hook._conduit.position == before and st["passes_stalled"] == 4
-    assert st["stalled_for_s"] is not None and "refuses 1 checked vectors of the entry at %d" % before in caplog.text
+    assert st["stalled_for_s"] is not None and "the entry at %d: the intake refuses 1 checked vectors" % before in caplog.text
+    assert st["entries_taken_in_part"] == 1, "two of its three are in: said once, and this process offers only the third again"
     monkeypatch.setattr(eco, "record_outcome", spied)
     hook._pulse_cycle()
     st = hook._conduit_status()
     assert len(calls) == 5 and os.path.getsize(write.tract) == 0 and st["stalled_for_s"] is None and _newest(sock) == 3
+
+
+@pytest.mark.parametrize("what", ["no memory", "no unpacker", "the intake as a whole"])
+def test_what_is_not_the_entrys_own_fault_moves_nothing_and_stalls(rig, monkeypatch, caplog, what):
+    """Review 3 M3: any exception on the way passed the entry."""
+    write, _sock, _eco, hook, calls = rig
+    write(1, [_far(1), _far(2)]), write(2, [_far(3)])
+    size = os.path.getsize(write.tract)
+
+    def raises(*_a):
+        raise MemoryError("no room")
+    with monkeypatch.context() as m, caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        if what == "no memory":
+            m.setattr(elmer_hook, "fired_vectors", raises)
+        elif what == "no unpacker":
+            m.setitem(sys.modules, "msgpack", None)
+        else:
+            m.setattr(hook, "_on_river_events", raises)
+        hook._take_in_conduit(), hook._take_in_conduit()
+        st = hook._conduit_status()
+    assert os.path.getsize(write.tract) == size and hook._conduit.position == 0 and calls == []
+    assert st["passes_stalled"] == 2 and st["stalled_for_s"] is not None and st["entries_not_unpackable"] == 0 and st["fired_nodes"] in (0, 2)
+    assert "nothing is taken in from here on" in caplog.text
+    hook._pulse_cycle()
+    assert len(calls) == 3 and os.path.getsize(write.tract) == 0 and hook._conduit_status()["stalled_for_s"] is None
+
+
+def test_a_payload_of_another_shape_is_the_entrys_own_fault(rig):
+    import msgpack
+    import ng_tract
+    write, _sock, _eco, hook, calls = rig
+    for d in ([1, 2], {"fired_node_ids": 7}, {"fired_node_ids": ["a"], "fired_node_embeddings": 7}):
+        ng_tract.deposit_topology(msgpack.packb(d), "neurograph", [write.tract])
+    write(1, [_far(1)])
+    hook._pulse_cycle()
+    st = hook._conduit_status()
+    assert len(calls) == 1 and st["entries_not_unpackable"] == 3 and st["passes_stalled"] == 0 and os.path.getsize(write.tract) == 0
+
+
+def test_a_tail_whose_scan_takes_the_whole_share_is_passed_in_the_pulse_that_met_it(rig, monkeypatch):
+    """Review 3 M6: the pass ended by its time, forgot the tail, and scanned it again at every pulse."""
+    write, _sock, _eco, hook, calls = rig
+    with open(write.tract, "wb") as f:
+        f.write(b"x" * 5000)
+    real = hook._conduit._next_whole_frame
+    monkeypatch.setattr(hook._conduit, "_next_whole_frame", lambda *a: (time.sleep(0.15), real(*a))[1])
+    hook._resting_interval = 0.2
+    hook._pulse_cycle()
+    assert os.path.getsize(write.tract) == 0 and hook._conduit_status()["bytes_passed_over"] == 5000
 
 
 def test_a_broken_elmer_never_empties_the_conduit_at_real_entry_sizes(rig, monkeypatch):
@@ -428,6 +480,31 @@ def test_a_file_that_holds_more_than_this_substrate_is_not_written_over(rig, tmp
     assert _on_disk(tmp_path)[0] == 3 and "not written over" in caplog.text
 
 
+def test_a_refused_save_is_not_made_by_the_stop(rig, tmp_path):
+    """Review 3 H3: the engine's stop went on to the ecosystem's own save, which has no guard."""
+    _write, _sock, eco, hook, _calls = rig
+    for i in range(3):
+        eco.record_outcome(embedding=_far(i), target_id="t", success=True)
+    eco.save()
+    eco._ng._total_outcomes = 1
+    hook._engine = _engine(eco)
+    assert hook.stop() is False
+    assert _on_disk(tmp_path)[0] == 3 and hook._engine.did == ["switcher", "unload"]
+
+
+def test_a_state_file_that_cannot_be_loaded_is_never_written_over(rig, tmp_path):
+    """The vendored load() raises; its ecosystem then holds no substrate at all: nothing is learned, nothing saved."""
+    path = tmp_path / "elmer_ng_state.msgpack"
+    path.write_bytes(b"\xc1 not a state")
+    NGEcosystem.reset_instance("elmer")
+    eco, hook = _make_instance(tmp_path), rig[3]
+    hook._engine = _engine(eco)
+    rig[0](1, [_far(1)])
+    hook._pulse_cycle()
+    hook.stop()
+    assert eco._ng is None and path.read_bytes() == b"\xc1 not a state" and os.path.getsize(rig[0].tract) > 0
+
+
 def test_the_save_runs_after_a_pass_that_was_cut(rig, monkeypatch, tmp_path):
     write, _sock, eco, hook, calls = rig
     for t in range(1, 31):
@@ -492,6 +569,23 @@ def test_a_worker_of_the_body_that_will_not_end_the_substrate_is_saved_and_the_b
     go.set()
     assert "unload" not in hook._engine.did and _on_disk(tmp_path)[0] == 1, "saving is not tearing down"
     assert "not unloaded under it" in caplog.text or "no unload, no weights written" in caplog.text
+
+
+def test_while_the_tonic_uses_the_body_the_stop_saves_and_leaves_it(rig, tmp_path, caplog):
+    _write, _sock, eco, hook, _calls = rig
+    eco.record_outcome(embedding=_far(1), target_id="t", success=True)
+    hook._engine = _engine(eco)
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        assert hook.stop(tear_down=False) is False
+    assert hook._engine.did == [] and _on_disk(tmp_path)[0] == 1 and "the Tonic's worker still uses the body" in caplog.text
+
+
+def test_stopped_is_said_only_when_the_engine_said_so(rig, monkeypatch, caplog):
+    _write, _sock, eco, hook, _calls = rig
+    hook._engine = _engine(eco, monitor_ends=False)
+    with caplog.at_level(logging.INFO, logger=elmer_hook.logger.name):
+        assert hook.stop() is False
+    assert "ElmerHook stopped" not in caplog.text and "ElmerHook: NOT stopped" in caplog.text
 
 
 def test_the_bodys_drain_ends_at_once_from_its_pause(monkeypatch):
@@ -566,7 +660,7 @@ def test_the_stop_ends_and_joins_the_pulse_before_the_engine_is_torn_down(rig, m
     spied, order = eco.record_outcome, []
     monkeypatch.setattr(eco, "record_outcome", lambda **kw: (time.sleep(0.02), spied(**kw))[1])
     hook._pulse_thread = threading.Thread(target=hook._pulse_loop, daemon=True)
-    hook._engine.stop = lambda: order.append(("engine", hook._pulse_thread.is_alive()))
+    hook._engine.stop = lambda save=True: order.append(("engine", hook._pulse_thread.is_alive()))
     hook.save = lambda: None
     monkeypatch.setattr(type(hook).__mro__[1], "save", lambda self: None, raising=False)
     hook._pulse_thread.start()

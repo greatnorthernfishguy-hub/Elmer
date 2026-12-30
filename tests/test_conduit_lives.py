@@ -1,6 +1,7 @@
 """Real restarts of the body's side of the mind's conduit: each life is a process of its own that ends by os._exit where the test says.
 
 # ---- Changelog ----
+# [2026-12-30 05:25] DudeMan CC (laptop; addendum 21, outside review 3 H2) -- an exit round the cut of a damaged tail has said the tail
 # [2026-12-30 02:13] DudeMan CC (laptop; brief conduit1229 addendum 20 point 9; outside review 2 T1) -- created
 #   What: an exit inside an entry, between the cursor and the cut, after the cut, and before the emptying of a torn tail that the next
 #         writer repairs; and what a second life finds saved.
@@ -78,6 +79,7 @@ def lives(tmp_path):
         orders["tmp"] = str(tmp_path)
         out = subprocess.run([sys.executable, os.path.abspath(__file__), json.dumps(orders)], env=env, cwd=ROOT, capture_output=True, text=True, timeout=120)
         assert out.returncode == (9 if orders.get("end") else 0), out.stderr[-2000:]
+        live.said = out.stderr
         return json.loads(out.stdout.strip().splitlines()[-1]) if out.stdout.strip() and orders.get("pulses") else None
 
     def taken():
@@ -125,6 +127,17 @@ def test_a_torn_tail_that_the_next_writer_repairs_hides_no_entry(lives):
     lives(write=[[3, [3]], [4, [4]]])                            # a new writer: its first append cuts the tail off
     lives(pulses=1)
     assert lives.taken() == [3, 4]
+
+
+@pytest.mark.parametrize("end", ["before the cut", "after the cut"])
+def test_an_exit_round_the_cut_of_a_damaged_tail_has_said_the_tail(lives, end):
+    lives(write=[[1, [1]], [2, [2]]])
+    with open(lives.tract, "r+b") as f:
+        f.truncate(lives.tract.stat().st_size - 50)
+    lives(pulses=1, end=end)
+    assert "this tail is being cut" in lives.said and lives.taken() == [1]
+    st = lives(pulses=1)
+    assert lives.tract.stat().st_size == 0 and st["frames_cut_short"] == (1 if end == "before the cut" else 0), "read again, or gone and said"
 
 
 def test_the_next_life_has_what_was_learned_and_saves_nothing_new(lives):

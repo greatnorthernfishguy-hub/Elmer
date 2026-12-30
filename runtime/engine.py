@@ -6,6 +6,10 @@ and the autonomic monitor.  Receives raw input, builds GraphSnapshots,
 routes through sockets, chains pipelines, and returns SocketOutputs.
 
 # ---- Changelog ----
+# [2026-12-30 05:23] DudeMan CC (laptop; brief conduit1229 addendum 21 point 3; outside review 3 H3) -- stop(save=False): the host has saved, by its own guard
+#   What: with save=False the ecosystem's shutdown() is not called. Why: its save has no guard: it wrote a substrate with fewer outcomes over a
+#   file with more, right after the hook had refused to. How: one argument; the default is as before (elmer_service.py). shutdown()'s other act
+#   is to set an event for an upgrade thread; the vendored ng_ecosystem.py starts no such thread any more.
 # [2026-12-30 02:08] DudeMan CC (laptop; brief conduit1229 addendum 20 point 7 and G; outside review 2 S1) -- no teardown under a live worker
 # What: stop() returns whether it ended; when the brain drain thread or the switcher's monitor has not ended after its join,
 #       the body is not unloaded, its weights are not written and its hooks stay. The ecosystem is saved all the same.
@@ -463,8 +467,10 @@ class ElmerEngine:
         self._start_brain_drain()
         logger.info("BrainSwitcher loaded (delayed) — both brains active, drain thread running")
 
-    def stop(self) -> bool:
-        """Graceful shutdown. False = a worker of the body has not ended, so the body was left as it is."""
+    def stop(self, save: bool = True) -> bool:
+        """Graceful shutdown. False = a worker of the body has not ended, so the body was left as it is.
+
+        save=False: the substrate is the caller's to save (ElmerHook does, by _save_own_substrate)."""
         if not self._started:
             return True
 
@@ -477,7 +483,7 @@ class ElmerEngine:
         else:
             logger.error("Elmer engine: a worker of the body has not ended: no unload, no weights written, no hooks removed under it")
 
-        if self._ecosystem:
+        if self._ecosystem and save:
             self._ecosystem.shutdown()                  # saving is not tearing down
         if not ended:
             return False

@@ -10,8 +10,9 @@ firing stays in the mind, and the next steps carry the same gist. An entry that 
 place, and passed. Nothing is parked, retried or journalled (the tract is no message broker: retention and offset
 bookkeeping were rejected in prd/2026-06-14-syl-recall-heal-phase1-design.md).
 
-DECLARED: one writer (this mind, through the wheel's append), one reader (this pulse), and nobody replaces the file by
-hand while the daemon runs. Under that, no exit, restart or damage skips unread data silently:
+DECLARED: one writer (this mind, through the wheel's append), one reader (this pulse), and nobody replaces or restores the
+file, with the daemon running OR stopped, without removing its cursor file: another file under the old inode number would be
+read from the old offset. Under that, no exit, restart or damage skips unread data silently:
   - One open handle a pass: the file that is read is the file that is checked and cut.
   - The cursor names its file by the handle's device and inode. Any other file, an offset past the end, or (at a start)
     an offset where no whole entry begins: reading starts at 0, said at WARNING.
@@ -26,6 +27,10 @@ EVERY BYTE PASSED OVER IS NAMED, with its place. A frame is checked here (magic,
 decodes it, because the wheel's reader passes over damage without a word.
 
 # ---- Changelog ----
+# [2026-12-30 05:23] DudeMan CC (laptop; brief conduit1229 addendum 21; outside review 3: H2, M3, M6, M7)
+#   What: a damaged tail is counted and said BEFORE it is cut, each time; frames() ends at a damaged tail (it read on when the file had grown
+#         meanwhile, and the tail was then passed without a count); a whole frame the wheel cannot decode is an ERROR; EntryFault names what
+#         is an entry's own fault, everything else is the reader's.
 # [2026-12-30 02:06] DudeMan CC (laptop; brief conduit1229 addenda 15 and 20; outside reviews 1 and 2) -- created
 #   What: the reader and its cursor, moved out of core/proto_brain_socket.py and repaired as above.
 #   Why:  the old reader moved the cursor to the file's end and kept the vectors in memory for a later pulse, could cut
@@ -69,6 +74,10 @@ class Frame(NamedTuple):
     tail: bool = False   # passed over up to the file's end: no whole entry follows
 
 
+class EntryFault(ValueError):
+    """The entry itself cannot be used, whoever reads it: its payload is no msgpack, or not of the mind's shape."""
+
+
 class Say:
     """At once the first time a kind happens, then at most one line a minute for it. The counts are exact either way."""
 
@@ -86,12 +95,18 @@ def fired_vectors(entry: Any, dim: Optional[int], tally: Dict[str, int]) -> List
     """Every fired node's vector on one entry, in the entry's own firing order. Nothing is capped, sorted or judged.
 
     A vector that is nil, or fails the check made here BEFORE any intake (`dim` finite numbers, not all zero), cannot be
-    deposited: counted, never made up. Raises when the entry cannot be unpacked.
+    deposited: counted, never made up. Raises EntryFault when the entry cannot be unpacked. Any other exception (no unpacker,
+    no memory) is not the entry's fault.
     """
     import msgpack
-    step = msgpack.unpackb(bytes(entry.raw()), raw=False)
-    fired = step.get("fired_node_ids") or []
-    vectors = step.get("fired_node_embeddings")
+    raw = bytes(entry.raw())
+    try:
+        step = msgpack.unpackb(raw, raw=False)
+    except (ValueError, msgpack.exceptions.UnpackException) as exc:      # what msgpack raises for the bytes it was given
+        raise EntryFault("%s: %s" % (type(exc).__name__, exc)) from exc
+    fired, vectors = (step.get("fired_node_ids") or [], step.get("fired_node_embeddings")) if isinstance(step, dict) else (None, None)
+    if not isinstance(fired, list) or not isinstance(vectors, (list, type(None))):
+        raise EntryFault("it is not of the shape the mind writes")
     tally["fired_nodes"] += len(fired)
     if vectors is None:                                  # an entry of the older shape: ids and no vectors
         if fired:
@@ -237,6 +252,8 @@ class MindConduitReader:
             finally:
                 fcntl.flock(f.fileno(), fcntl.LOCK_UN)
             yield frame
+            if frame.tail:
+                return                                   # what was appended meanwhile is read by the next pass, from the tail's own place
             pos = frame.end
 
     def hold(self, frame: Frame) -> bool:
@@ -260,8 +277,12 @@ class MindConduitReader:
         n = frame.end - frame.start
         self.counts[frame.what] += 1
         self.counts["bytes_passed_over"] += n
-        self._say(logging.WARNING, frame.what, "Mind conduit: %d bytes at %d were passed over: %s; %d such places, %d bytes so far",
-                  n, frame.start, self.PASSED[frame.what], self.counts[frame.what], self.counts["bytes_passed_over"])
+        args = ("Mind conduit: %d bytes at %d were passed over: %s; %d such places, %d bytes so far%s", n, frame.start,
+                self.PASSED[frame.what], self.counts[frame.what], self.counts["bytes_passed_over"], "; this tail is being cut" if frame.tail else "")
+        if frame.tail:
+            logger.warning(*args)                        # every time: after the cut nothing else tells of it (at most one a pass)
+        else:
+            self._say(logging.ERROR if frame.what == "frames_of_another_shape" else logging.WARNING, frame.what, *args)
 
     def finish(self) -> bool:
         """Empty the file, if all of it was read and nothing was appended since. True = it was emptied."""
@@ -276,10 +297,10 @@ class MindConduitReader:
                     return False                         # the tail was repaired and an entry stands there now
                 if not self._store_cursor(0, cutting=size, sync=True):
                     return False                         # the cursor first: without it an exit would leave it past new data
+                if tail:
+                    self._passed(tail)                   # before the cut: an exit in between says it and reads it again
                 os.ftruncate(f.fileno(), 0)
                 self.position = 0
-                if tail:
-                    self._passed(tail)
                 try:
                     os.fsync(f.fileno())
                     self.counts["emptied"] += 1

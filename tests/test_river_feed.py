@@ -3,6 +3,7 @@ Tests for protoUniBrain's River feed (the Commons bucket), its ET_TRACTS_DIR-sco
 ELMER_WORKSPACE_DIR-scoped instance files (#1075 / #1079).
 
 # ---- Changelog ----
+# [2026-12-30 05:25] DudeMan CC (laptop; brief conduit1229 addendum 21; outside review 3) -- an append behind a damaged tail; the tail is said each time
 # [2026-12-30 02:13] DudeMan CC (laptop; brief conduit1229 addendum 20) -- one handle a pass, the file by device and inode, the cursor at zero before
 #   the cut: another file of the same length, a file of two bytes, a tail repaired meanwhile (outside review 2: R1, R2).
 # [2026-12-29 22:12] DudeMan CC (laptop; brief conduit1229 addendum 15 point 7) -- the reader's own tests (core/mind_conduit.py)
@@ -325,7 +326,35 @@ def test_a_tail_that_was_repaired_meanwhile_is_not_cut_away_with_the_entry_in_it
     assert _steps(_all(r)) == [2] and r.counts["bytes_passed_over"] == 0
 
 
-def test_a_whole_frame_the_wheel_does_not_decode_is_named(conduit):
+def test_an_append_behind_a_damaged_tail_does_not_make_the_reader_forget_the_tail(conduit):
+    """The file grew between the tail and the reader's next look: it read on, and the tail was passed without a count."""
+    write, tract, cursor = conduit
+    write(1), write(2)
+    size = os.path.getsize(tract)
+    _corrupt(tract, size - 4, b"\xff\xff\xff\xff")
+    r = MindConduitReader()
+    r.begin()
+    for f in r.frames():
+        if f.tail:
+            write(3)
+        r.ack(f)
+    assert r.finish() is False
+    r.close()
+    assert _steps(_all(r)) == [3] and r.counts["frames_damaged"] == 1 and r.counts["bytes_passed_over"] == size - size // 2
+
+
+def test_every_tail_that_is_cut_is_said_also_within_the_same_minute(conduit, caplog):
+    write, tract, cursor = conduit
+    r = MindConduitReader()
+    with caplog.at_level("WARNING", logger="elmer.mind_conduit"):
+        for _ in range(3):
+            with open(tract, "wb") as f:
+                f.write(b"BT")
+            _all(r)
+    assert caplog.text.count("this tail is being cut") == 3 == r.counts["frames_cut_short"]
+
+
+def test_a_whole_frame_the_wheel_does_not_decode_is_named(conduit, caplog):
     import struct
     import zlib
     write, tract, cursor = conduit
@@ -336,6 +365,7 @@ def test_a_whole_frame_the_wheel_does_not_decode_is_named(conduit):
     write(5)
     r = MindConduitReader()
     assert _steps(_all(r)) == [5] and r.counts["frames_of_another_shape"] == 1 and r.counts["bytes_passed_over"] == 40
+    assert [x.levelname for x in caplog.records if "does not decode" in x.getMessage()] == ["ERROR"]
 
 
 def test_the_file_is_never_read_in_one_allocation(conduit, monkeypatch):
