@@ -845,7 +845,7 @@ def test_the_conduit_has_one_call_site_on_the_pulse():
 
 def test_the_save_is_a_task_of_its_own_never_part_of_the_conduits_pass():
     tree = _tree("elmer_hook.py")
-    assert sorted(fn for fn, _ in _calls_of(tree, "_save_own_substrate")) == ["_pulse_cycle", "stop", "stop"]
+    assert sorted(fn for fn, _ in _calls_of(tree, "_save_own_substrate")) == ["_pulse_cycle", "_stop", "_stop"]
 
 
 def test_nothing_names_a_retry_file_a_quarantine_or_a_book():
