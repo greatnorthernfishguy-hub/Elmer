@@ -3,6 +3,7 @@ Tests: the mind's fired-node vectors, read off its conduit, reach Elmer's ONE ex
 Elmer's existing River intake, behind the Cricket rim (brief conduit1229, Executive addenda 3, 6 and 7).
 
 # ---- Changelog ----
+# [2027-01-01 00:24] DudeMan CC (laptop; brief conduit1229) -- the one substrate instance is made in the engine's _start() (its start() is the guard round it)
 # [2026-12-30 14:07] DudeMan CC (laptop; brief conduit1229 addendum 23; outside review 5: M2, M3) -- two refused entries in one minute; a substrate that goes during the pass
 # [2026-12-30 10:18] DudeMan CC (laptop; brief conduit1229 addendum 22) -- the architect's ruling: refused vectors are counted, said, and the entry passed; the two
 #   failures of the reader itself still move nothing
@@ -882,7 +883,7 @@ def test_the_socket_deposits_nothing_and_makes_no_instance():
             f = call.func
             if isinstance(f, ast.Attribute) and getattr(f.value, "id", None) == "NGEcosystem":
                 made.append((rel, fn))
-    assert made == [("runtime/engine.py", "start")], "ONE substrate instance is made: %r" % (made,)
+    assert made == [("runtime/engine.py", "_start")], "ONE substrate instance is made: %r" % (made,)
 
 
 def test_no_violation_deposit_on_the_river_intake():
