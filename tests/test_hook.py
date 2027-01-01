@@ -1,6 +1,7 @@
 """Tests for ElmerHook (PRD §7, §9).
 
 # ---- Changelog ----
+# [2026-12-31 23:30] DudeMan CC (laptop; brief conduit1229) -- an engine start that raises: the second start is loud, the failure an ERROR without a promise
 # [2026-12-31 22:35] DudeMan CC (laptop; brief conduit1229) -- test_start_stop waits for the hook's own start and asserts its contract
 #   What: the hook starts itself from its "elmer-eager-start" thread; a start() after that answers already_started. Why: the test demanded
 #         "started" of its own call, so it passed only when it was faster than that thread. How: join the thread; look at what the one
@@ -17,6 +18,7 @@ import pytest
 from ng_ecosystem import NGEcosystem
 from elmer_hook import ElmerHook
 from core.config import ElmerConfig
+from core.socket_manager import SocketManager
 from runtime.engine import ElmerEngine
 
 
@@ -85,6 +87,36 @@ class TestElmerHook:
         (result,) = [out for engine, out in answers if engine is hook._engine]
         assert result["status"] == "started"
         assert "sockets" in result
+        hook.stop()
+
+    def test_a_start_that_raised_is_followed_by_a_loud_failure_not_by_already_started(self, monkeypatch):
+        """The flag "starting" stayed set: every later start() answered already_started, and Elmer was off without a word."""
+        def broken(self):
+            raise RuntimeError("no room")
+        engine = ElmerEngine(config=ElmerConfig())
+        monkeypatch.setattr(SocketManager, "load_all", broken)
+        with pytest.raises(RuntimeError, match="no room"):
+            engine.start(skip_brains=True)
+        monkeypatch.undo()
+        assert engine._starting is False
+        with pytest.raises(ValueError, match="Socket already registered"):
+            engine.start(skip_brains=True)
+        assert engine._starting is False and engine._started is False
+
+    @pytest.mark.parametrize("hosted", [True, False])
+    def test_an_engine_that_does_not_start_is_an_error_and_promises_no_retry(self, monkeypatch, caplog, hosted):
+        def broken(self, *args, **kwargs):
+            raise RuntimeError("no room")
+        monkeypatch.setenv("NEUROGRAPH_FANOUT_CONTEXT", "1" if hosted else "0")
+        monkeypatch.setattr(ElmerEngine, "start", broken)
+        with caplog.at_level("WARNING", logger="elmer.hook"):
+            hook = ElmerHook()
+            for t in threading.enumerate():
+                if t.name == "elmer-eager-start":
+                    t.join(60)
+        said = [r for r in caplog.records if "no room" in r.getMessage()]
+        assert [r.levelname for r in said] == ["ERROR"] and "stays off, nothing tries again" in said[0].getMessage()
+        assert hook._started is False
         hook.stop()
 
     def test_derive_target(self):

@@ -6,6 +6,9 @@ and the autonomic monitor.  Receives raw input, builds GraphSnapshots,
 routes through sockets, chains pipelines, and returns SocketOutputs.
 
 # ---- Changelog ----
+# [2026-12-31 23:30] DudeMan CC (laptop; brief conduit1229; the executive's word of 2026-12-31) -- a start that raises no longer leaves "starting" set
+#   What: start() clears _starting in a finally; its body is _start(), unchanged. Why: after a start that raised, every later start() answered
+#         already_started and nothing ran. How: try / finally round the one call. No retry is built.
 # [2026-12-30 05:23] DudeMan CC (laptop; brief conduit1229 addendum 21 point 3; outside review 3 H3) -- stop(save=False): the host has saved, by its own guard
 #   What: with save=False the ecosystem's shutdown() is not called. Why: its save has no guard: it wrote a substrate with fewer outcomes over a
 #   file with more, right after the hook had refused to. How: one argument; the default is as before (elmer_service.py). shutdown()'s other act
@@ -63,7 +66,8 @@ routes through sockets, chains pipelines, and returns SocketOutputs.
 #         ProtoUniBrain). A second call during load_all() saw _started=False but
 #         sockets already registered → ValueError. (#205)
 #   How:  `if self._started or self._starting` guard at top of start(). Flag cleared
-#         in a try/finally so exceptions don't leave it stuck True.
+#         in a try/finally so exceptions don't leave it stuck True. [2026-12-31: that was not so; it was cleared at the normal end
+#         only. The finally is there since that day, see the entry at the top.]
 # [2026-04-19] Claude Code (Sonnet 4.6) — Wire live_graph into context for v2 encoder
 #   What: Added context["live_graph"] = self._ecosystem._graph (None-safe) to process().
 #   Why:  graph_encoder.ElmerBrain prefers graph= (per-node detail) over snapshot=
@@ -313,11 +317,21 @@ class ElmerEngine:
 
         Returns:
             Startup report dict.
+
+        A start that raises leaves what it had registered. A second start() after it is not a retry: it fails loudly
+        (ValueError, "Socket already registered"). One case is different: once the sockets are loaded this engine counts as
+        started, so after a failure behind that point a second start() answers already_started.
         """
         if self._started or self._starting:
             return {"status": "already_started"}
         self._starting = True
+        try:
+            return self._start(skip_brains)
+        finally:
+            self._starting = False
 
+    def _start(self, skip_brains: bool) -> Dict[str, Any]:
+        """start()'s body: called by it alone, once, with _starting set."""
         logger.info("Starting Elmer engine v%s (skip_brains=%s)", self._config.version, skip_brains)
 
         # PRD §5.2.3: Use neural sockets when available and configured
@@ -426,7 +440,6 @@ class ElmerEngine:
             "hardware": SocketManager.detect_hardware(),
         }
         logger.info("Elmer engine started: %s", report)
-        self._starting = False
         return report
 
     def set_tonic_engine(self, tonic_engine):

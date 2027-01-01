@@ -19,6 +19,9 @@ stats() / health():
     and autonomic state.
 
 # ---- Changelog ----
+# [2026-12-31 23:30] DudeMan CC (laptop; brief conduit1229; the executive's word of 2026-12-31) -- a failed engine start is an ERROR and promises nothing
+#   What: both lines (hosted, standalone) say that Elmer stays off and that nothing tries again. Why: one was a WARNING, the other a WARNING that
+#         promised a retry "on first message", which _module_on_message never made. How: two log lines; no retry is built.
 # [2026-12-30 14:05] DudeMan CC (laptop; brief conduit1229 addendum 23; outside review 5: M2, M3) -- an absent substrate is never a refusal; no count outlives its line
 #   What: (1) When the intake finds no substrate (none at all, or the ecosystem's empty answer) after the pass had begun, that is Elmer's own failure: the entry
 #             stalls whole, nothing is acknowledged. It was passed as "the intake refuses these vectors".
@@ -372,7 +375,7 @@ class ElmerHook(OpenClawAdapter):
                 self._started = True
                 logger.info("Elmer: engine started (fan-out context — no brains, KISS active)")
             except Exception as exc:
-                logger.warning("Elmer: fan-out engine start failed: %s", exc)
+                logger.error("Elmer: the engine did not start; Elmer stays off, nothing tries again: %s: %s", type(exc).__name__, exc)
 
             # Delayed brain load — wait for all modules to settle + GC,
             # then load brains into the already-running engine.
@@ -456,7 +459,7 @@ class ElmerHook(OpenClawAdapter):
                         import traceback
                         _f.write(f"[{__import__('datetime').datetime.now()}] Eager start FAILED: {exc}\n")
                         _f.write(traceback.format_exc() + "\n")
-                    logger.warning("Eager start failed (will retry on first message): %s", exc)
+                    logger.error("Elmer: the engine did not start; Elmer stays off, nothing tries again: %s: %s", type(exc).__name__, exc)
             t = threading.Thread(target=_deferred_start, name="elmer-eager-start", daemon=True)
             t.start()
 
