@@ -1,5 +1,14 @@
-"""Tests for ElmerHook (PRD §7, §9)."""
+"""Tests for ElmerHook (PRD §7, §9).
 
+# ---- Changelog ----
+# [2026-12-31 22:35] DudeMan CC (laptop; brief conduit1229) -- test_start_stop waits for the hook's own start and asserts its contract
+#   What: the hook starts itself from its "elmer-eager-start" thread; a start() after that answers already_started. Why: the test demanded
+#         "started" of its own call, so it passed only when it was faster than that thread. How: join the thread; look at what the one
+#         engine's start() answered. The hook is unchanged.
+# -------------------
+"""
+
+import threading
 from unittest.mock import patch
 
 import numpy as np
@@ -8,6 +17,7 @@ import pytest
 from ng_ecosystem import NGEcosystem
 from elmer_hook import ElmerHook
 from core.config import ElmerConfig
+from runtime.engine import ElmerEngine
 
 
 @pytest.fixture(autouse=True)
@@ -59,8 +69,20 @@ class TestElmerHook:
         assert "coherence_status" in health
 
     def test_start_stop(self):
-        hook = ElmerHook()
-        result = hook.start()
+        """The hook starts its engine itself, once; a second start() answers already_started and starts nothing."""
+        answers, real = [], ElmerEngine.start
+
+        def start(engine, *args, **kwargs):
+            out = real(engine, *args, **kwargs)
+            answers.append((engine, out))
+            return out
+        with patch.object(ElmerEngine, "start", start):
+            hook = ElmerHook()
+            for t in threading.enumerate():
+                if t.name == "elmer-eager-start":
+                    t.join(60)
+            assert hook.start() == {"status": "already_started"}
+        (result,) = [out for engine, out in answers if engine is hook._engine]
         assert result["status"] == "started"
         assert "sockets" in result
         hook.stop()
