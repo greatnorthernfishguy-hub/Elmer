@@ -19,6 +19,10 @@ stats() / health():
     and autonomic state.
 
 # ---- Changelog ----
+# [2026-12-31 23:30] DudeMan CC (laptop; brief conduit1229; the executive's word of 2026-12-31) -- start() marks the hook started only when the engine is
+#   What: a start() that meets the background start still running answers already_started and leaves the mark to that start. Why: it set the
+#         mark at once, while the engine had no substrate yet. How: one look at the engine's own two flags. Standalone Elmer only: the host
+#         starts the engine itself, before anything can call this.
 # [2026-12-31 23:30] DudeMan CC (laptop; brief conduit1229; the executive's word of 2026-12-31) -- a failed engine start is an ERROR and promises nothing
 #   What: both lines (hosted, standalone) say that Elmer stays off and that nothing tries again. Why: one was a WARNING, the other a WARNING that
 #         promised a retry "on first message", which _module_on_message never made. How: two log lines; no retry is built.
@@ -1010,6 +1014,8 @@ class ElmerHook(OpenClawAdapter):
         if self._started:
             return {"status": "already_started"}
         result = self._engine.start()
+        if self._engine._starting or not self._engine._started:
+            return result                               # another start is under way (or has just failed): the mark is its to set
         self._started = True
         logger.info("ElmerHook started (eager — brainstem always on)")
         return result

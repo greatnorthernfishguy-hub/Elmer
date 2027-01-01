@@ -1,6 +1,7 @@
 """Tests for ElmerHook (PRD §7, §9).
 
 # ---- Changelog ----
+# [2026-12-31 23:30] DudeMan CC (laptop; brief conduit1229) -- a start() during the hook's own background start does not mark it started
 # [2026-12-31 23:30] DudeMan CC (laptop; brief conduit1229) -- an engine start that raises: the second start is loud, the failure an ERROR without a promise
 # [2026-12-31 22:35] DudeMan CC (laptop; brief conduit1229) -- test_start_stop waits for the hook's own start and asserts its contract
 #   What: the hook starts itself from its "elmer-eager-start" thread; a start() after that answers already_started. Why: the test demanded
@@ -87,6 +88,30 @@ class TestElmerHook:
         (result,) = [out for engine, out in answers if engine is hook._engine]
         assert result["status"] == "started"
         assert "sockets" in result
+        hook.stop()
+
+    def test_a_start_during_the_background_start_does_not_mark_the_hook_started(self, monkeypatch):
+        """The engine answered already_started while it was still starting, and the hook called itself started."""
+        import runtime.engine
+        inside, go, real = threading.Event(), threading.Event(), SocketManager.load_all
+
+        def slow(self):
+            inside.set()
+            go.wait(60)
+            return real(self)
+        monkeypatch.setattr(runtime.engine, "_BRAIN_AVAILABLE", False)
+        monkeypatch.setattr(SocketManager, "load_all", slow)
+        hook = ElmerHook()
+        try:
+            assert inside.wait(60)
+            assert hook.start() == {"status": "already_started"}
+            early = hook._started
+        finally:
+            go.set()
+        for t in threading.enumerate():
+            if t.name == "elmer-eager-start":
+                t.join(60)
+        assert early is False and hook._started is True, "only when its engine was ready"
         hook.stop()
 
     def test_a_start_that_raised_is_followed_by_a_loud_failure_not_by_already_started(self, monkeypatch):
