@@ -2,6 +2,7 @@
 Tests for E1 (2026-10-12): protoUniBrain's idle cycles are silence for Flow-Lenia F1.
 
 # ---- Changelog ----
+# [2027-01-02 02:52] DudeMan CC (Claude Opus 5.6, laptop) -- each array lent to Elmer's core owns its data (the final wheel takes no view)
 # [2027-01-02] DudeMan CC (Claude Opus 5.6, laptop; order "the bucket on the mind") -- Elmer's own nodes are traffic too, once after each dip that taught it
 #   something; with what the Commons brought they go in ONE forward. What was asserted is unchanged.
 # [2026-10-12] Claude Code (Opus 5.5, lane f1-idle-silence; Josh 2026-10-12 "E1 for now") — created
@@ -155,3 +156,19 @@ def test_the_array_in_the_encoders_hands_is_not_written_and_none_is_made_anew(me
         assert np.array_equal(got, kept) and n == 1
     assert s._take_own_rows()[1] == 2 and s._take_own_rows() is None
     assert {id(a) for a in (s._rows_fill, s._rows_ready, s._rows_read)} == arrays and len(arrays) == 3
+
+
+def test_every_array_lent_to_the_core_owns_its_data_and_is_what_encoder_rows_takes(medium):
+    """The wheel refuses a view, a read-only array, another type or order with a ValueError: all three are lent in turn."""
+    import ng_tract
+    core = ng_tract._NGLiteCore("body", {"receptor_layer_enabled": False})
+    s, seen = _socket(_Engine()), set()
+    for _ in range(4):
+        a = s.rows_to_fill()
+        assert a.flags.owndata and a.flags.c_contiguous and a.flags.writeable and a.dtype == np.float32 and a.base is None
+        s.rows_filled(core.encoder_rows(a))
+        s._take_own_rows()
+        seen.add(id(a))
+    assert len(seen) == 3
+    with pytest.raises(ValueError):
+        core.encoder_rows(s.rows_to_fill()[:])
