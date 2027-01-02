@@ -2,6 +2,9 @@
 Tests: Elmer's own bucket dips into the mind, once a pulse, and the body reads Elmer's own substrate ("the bucket on the mind").
 
 # ---- Changelog ----
+# [2027-01-02 04:10] DudeMan CC (Claude Opus 5.6, laptop; outside review 8) -- the tests say what they show: the walk compares what refers to the mind with and without
+#   the bucket, follows classes, modules, globals and defaults, and has the lending of the body to the Tonic in it. The host's log line for a rim that is not whole is
+#   captured where it is written: the daemon's tests/test_cc_ng_daemon_mind_bucket.py.
 # [2027-01-02] DudeMan CC (Claude Opus 5.6, laptop; order "the bucket on the mind", D2 to D6, C2, C3, C8) -- CREATE
 #   What: the chain on made data: a real step of the real engine, Elmer's pulse dips with the real ng_tract.MindBucket, Elmer's real core learns behind the real
 #         rim, the encoder gets the rows; what a dip taught is kept by NGLite.save() and back after a load; Elmer can reach nothing of the mind through what it
@@ -128,7 +131,7 @@ def test_what_a_dip_taught_is_kept_by_the_save_and_comes_back_on_load(dipping, t
     assert again.get_context(_far(0))["recommendations"][0][0] == "river:event"
 
 
-def test_with_no_step_between_two_pulses_the_second_teaches_nothing_and_says_so(dipping):
+def test_with_no_step_between_two_pulses_the_second_teaches_nothing_and_is_counted(dipping):
     """LAW 8, C8."""
     mind, sock, eco, hook = dipping
     mind.step([_far(1), _far(2)])
@@ -184,7 +187,7 @@ def test_what_meets_the_rim_is_counted_and_teaches_nothing(dipping):
         assert eco.get_context(_rim_vec(i))["recommendations"] == [], "a bucket aimed at a rim entry comes up empty"
 
 
-def test_a_rim_that_is_not_whole_means_no_dip_and_the_count_the_host_reads_says_so(dipping, tmp_path):
+def test_a_rim_that_is_not_whole_means_no_dip_and_is_counted_for_the_host(dipping, tmp_path):
     mind, sock, _eco, _hook = dipping
     NGEcosystem.reset_instance("elmer")
     eco = own._make_instance(tmp_path / "bare", rim=[])
@@ -204,37 +207,68 @@ def test_a_rim_that_is_not_whole_means_no_dip_and_the_count_the_host_reads_says_
 
 # ---------------------------------------------------------------- what Elmer holds
 
-def test_elmer_reaches_nothing_of_the_mind_through_what_it_holds(dipping):
-    """D2, C2 on the living objects, after real pulses. The walk goes INTO the bucket like into everything else."""
-    mind, _sock, _eco, hook = dipping
-    for k in range(3):
-        mind.step([_far(k), _far(50 + k)])
-        hook._pulse_cycle()
-    g = mind.g
-    minds = {id(x): n for n, x in (("the graph", g), ("its nodes", g.nodes), ("its links", g.synapses), ("its groups", g.hyperedges), ("its predictions", g._pb))}
-    of_the_mind = (type(g), type(g.nodes), type(g.synapses), type(g.hyperedges), type(g.nodes["n0"]))
-    seen, queue, buckets = {}, [hook], []
+def _holders_of(roots, start):
+    """Every object that can be reached from `start` and refers to one of `roots` ({name: object}) directly: a sorted list of (type of the holder, name).
+
+    FOLLOWED: whatever the collector is told of, through everything: attributes, containers, closures, defaults, classes, modules and their globals (so from any
+    function the walk gets to sys.modules and nearly the whole process). NOT FOLLOWED: out of the mind's own objects; a reference held in Rust or C that the
+    collector is not told of (the bucket's own hold on the table is one: what it gives away is the next test's); weak references; what only a running
+    thread's stack holds; the walk's own lists."""
+    ids, seen, kept, queue, found = {id(x): n for n, x in roots.items()}, set(), [], [start], []
+    seen.update(map(id, (seen, kept, queue, found, ids, roots, sys._getframe())))
     while queue:
         x = queue.pop()
-        if id(x) in seen or isinstance(x, (types.ModuleType, type)):
+        if id(x) in seen:
             continue
-        seen[id(x)] = x                                               # kept: an id is only an id while the object lives
-        assert id(x) not in minds and not isinstance(x, of_the_mind), "Elmer can reach %s" % minds.get(id(x), type(x))
-        if type(x).__name__ == "MindBucket":
-            buckets.append(x)
-        if isinstance(x, types.FunctionType):                         # its closure and defaults, not the module it was written in
-            queue.extend([x.__closure__, x.__defaults__, x.__dict__])
-        else:
-            queue.extend(r for r in gc.get_referents(x) if not (isinstance(r, dict) and "__builtins__" in r))
-    assert len(buckets) == 1 and buckets[0] is hook._bucket and len(seen) > 100, "the walk did reach the bucket, and into the hook"
-    # what the collector is not told of, a caller could still ask for: the bucket has one act, and its answer is counts
-    assert set(dir(buckets[0])) - set(dir(object())) == {"dip", "__module__"}
+        seen.add(id(x))
+        kept.append(x)                                                # an id is only an id while the object lives
+        if id(x) in ids:
+            continue
+        refs = gc.get_referents(x)
+        found += [(type(x).__name__, ids[id(r)]) for r in refs if id(r) in ids]
+        queue.extend(refs)
+    return sorted(found), len(seen)
+
+
+def test_the_new_wiring_adds_no_reference_to_the_mind_beyond_the_bucket(dipping):
+    """Review 8, medium 3. NOT "Elmer cannot reach the mind": in the hosted process it can, by the body it lends to the Tonic
+    (hook._engine._brain_switcher._tonic_engines[*]._graph), which is older and was ruled proper on 2026-09-24. That wiring is made here too. What is shown: the
+    objects that refer to the mind's graph, its stores or its predictions are the same before the bucket is given and after real dips with it."""
+    mind, _sock, _eco, hook = dipping
+    bucket, hook._bucket = hook._bucket, None
+
+    class TonicEngine:
+        def __init__(self, graph):
+            self._graph = graph
+    hook._engine._brain_switcher = types.SimpleNamespace(_tonic_engines=[TonicEngine(mind.g)])
+    g = mind.g
+    roots = {"graph": g, "nodes": g.nodes, "links": g.synapses, "groups": g.hyperedges, "predictions": g._pb}
+    for k in range(2):
+        mind.step([_far(k)])
+        hook._pulse_cycle()
+    before, size = _holders_of(roots, hook)
+    assert ("TonicEngine", "graph") in before and size > 10000, "the walk does find the lending, and goes through the modules"
+    hook.take_bucket(bucket)
+    for k in range(3):
+        mind.step([_far(10 + k), _far(50 + k)])
+        hook._pulse_cycle()
+    assert hook.intake_figures()["learned"] == 8, "the two from before it was given, and six: real dips"
+    after, _size = _holders_of(roots, hook)
+    assert after == before
+
+
+def test_the_bucket_gives_nothing_of_the_mind_to_who_holds_it(dipping):
+    """Its hold on the table is in Rust and the collector is not told of it; so: what it can be asked."""
+    mind, _sock, _eco, hook = dipping
+    bucket = hook._bucket
+    hook._pulse_cycle()
+    assert set(dir(bucket)) - set(dir(object())) == {"dip", "__module__"} and [x for x in gc.get_referents(bucket) if x is not type(bucket)] == []
     mind.step([_far(900)])
-    answer = buckets[0].dip(hook._bound)
+    answer = bucket.dip(hook._bound)
     assert all(type(v) in (int, bool) for v in answer.values()) and answer["learned"] == 1
     for name in ("nodes", "mind", "graph", "step", "__dict__"):
         with pytest.raises(AttributeError):
-            getattr(buckets[0], name)
+            getattr(bucket, name)
 
 
 def test_elmers_code_only_dips_its_bucket():
