@@ -9,6 +9,11 @@ Runs alongside the frozen BrainSocket. The frozen one is the stable
 reference. This one is alive and learning.
 
 # ---- Changelog ----
+# [2027-01-01 22:05] DudeMan CC (Claude Opus 5.6, laptop; rework0101 wiring, W1) -- the newest step of the mind comes as a ready array
+#   What: sample_to_fill() / sample_filled(rows): the intake (elmer_hook) lets Elmer's core write the encoder's sample into an array made once; the encoder is given
+#         that array and its number of rows (UniAI's GraphEncoder.forward: step_sample, step_rows). The entry object and its slot are gone.
+#   Why:  the mind's step is a frame in a ring in this process's memory; there is no entry of the wheel and no msgpack body any more.
+#   How:  three arrays change places under the short lock that was there: one to fill, one filled, one in the encoder's hands. Nothing is copied.
 # [2026-12-29 22:10] DudeMan CC (laptop; brief conduit1229 addendum 15 point 2) -- the reader leaves this socket
 #   What: _read_river_delta() returns the newest entry the intake offered (offer_entry()). The file, the cursor, the
 #         emptying and the held list of vectors are gone from here (core/mind_conduit.py, elmer_hook._take_in_conduit).
@@ -260,6 +265,8 @@ _lenia_module = None
 _encoder_module = None
 _splat_adapter_module = None
 
+_SAMPLE_ROWS = 65        # row 0 = the step's 8 numbers, then one row a fired hyperedge: as many as the encoder takes (GraphEncoder.max_positions, 64)
+
 # Persistence paths — proto brain survives restarts
 _PROTO_WEIGHTS_PATH = os.path.expanduser("~/.elmer/proto_weights.pt")
 _PROTO_LENIA_STATE_PATH = os.path.expanduser("~/.elmer/proto_lenia_state.pt")
@@ -354,10 +361,13 @@ class ProtoUniBrainSocket(ElmerSocket):
         self._adapter_stuck_steps = 0
         self._adapter_kick_count = 0
         self._adapter_sat_frac = 0.0
-        self._river_offer_lock = threading.Lock()   # the pulse thread offers, the brain drain thread takes
-        self._river_offered = None       # the newest entry of the mind's conduit not yet given to the encoder
-        self._river_reads = 0            # entries given to the encoder
-        self._river_entries = 0          # entries offered
+        self._river_offer_lock = threading.Lock()   # the pulse thread fills, the brain drain thread takes
+        # the newest step of the mind, for the encoder: made once, they only change places (to fill, filled, in the encoder's hands)
+        self._sample_fill, self._sample_ready, self._sample_read = (np.zeros((_SAMPLE_ROWS, 8), dtype=np.float32) for _ in range(3))
+        self._sample_rows = 0            # fired hyperedges in the filled one
+        self._sample_new = False         # the filled one has not been given to the encoder yet
+        self._river_reads = 0            # steps given to the encoder
+        self._river_entries = 0          # steps offered
         self._river_passed = 0           # offered and overtaken by a newer one before the encoder's next cycle
         self._deposit_warned = False
 
@@ -564,7 +574,7 @@ class ProtoUniBrainSocket(ElmerSocket):
         try:
             autonomic = context.get('autonomic_state', 'PARASYMPATHETIC')
 
-            # Read what the mind did since the last cycle (its own conduit, a BTF tract)
+            # What the mind did since the last cycle (the newest step the intake's pass took)
             latest_delta = self._read_river_delta()
 
             # Serialize body access with Tonic — same physical memory.
@@ -588,13 +598,8 @@ class ProtoUniBrainSocket(ElmerSocket):
             with _body_ctx:
                 # Forward pass — get raw hidden state, NOT decoder output
                 with _torch.no_grad(), _capture_ctx:
-                    _topo = latest_delta.get("topology") if isinstance(latest_delta, dict) else None
-                    _outcomes = latest_delta.get("outcomes") if isinstance(latest_delta, dict) else None
-                    inputs_embeds = self._brain.encoder(
-                        topology_delta=_topo,
-                        outcome_embeddings=_outcomes,
-                        autonomic_state=autonomic,
-                    )
+                    _sample, _rows = latest_delta if latest_delta is not None else (None, 0)
+                    inputs_embeds = self._brain.encoder(step_sample=_sample, step_rows=_rows, autonomic_state=autonomic)
                     body_output = self._brain.transformer_body(
                         input_ids=None,
                         inputs_embeds=inputs_embeds,
@@ -1082,35 +1087,35 @@ class ProtoUniBrainSocket(ElmerSocket):
         except Exception as exc:
             logger.debug("ProtoUniBrain: weight stats log failed: %s", exc)
 
-    def offer_entry(self, entry: Any) -> None:
-        """The newest entry of the mind's conduit, from the intake (elmer_hook's pulse). A newer one takes its place."""
+    def sample_to_fill(self) -> np.ndarray:
+        """The array the next pass writes the newest step into. Only the pulse's thread has it, until sample_filled()."""
+        return self._sample_fill
+
+    def sample_filled(self, rows: int) -> None:
+        """The pass wrote a step into it: `rows` fired hyperedges behind row 0. A newer one takes the place of one the encoder has not used."""
         with self._river_offer_lock:
-            if self._river_offered is not None:
-                self._river_passed += 1
-            self._river_offered = entry
+            self._river_passed += self._sample_new
+            self._sample_fill, self._sample_ready = self._sample_ready, self._sample_fill
+            self._sample_rows, self._sample_new = rows, True
             self._river_entries += 1
 
     def _read_river_delta(self):
-        """What the mind did since the last cycle: the newest entry of its own conduit, as the wheel's own entry object.
+        """What the mind did since the last cycle: the newest step an intake pass took, as (array, rows), or None when nothing new came (the idle path).
 
-        The encoder takes one entry a forward, so of several offered since the last cycle it gets the newest; the others
-        are counted in _river_passed (their vectors went into Elmer's substrate all the same). The file, its cursor and
-        the acknowledging are the intake's (core/mind_conduit.py): nothing is lost here when this socket is replaced
-        except the one entry it was offered and had not used.
-
-        Returns {'topology': PyTopologyEntry, 'outcomes': None}, or None when nothing new came (the idle path).
-        """
+        The encoder takes one step a forward; the others are counted in _river_passed (their directions went into Elmer's substrate all the same).
+        The array stays as it is until this is called again: one reader, the thread of process()."""
         with self._river_offer_lock:
-            entry, self._river_offered = self._river_offered, None
-            if entry is None:
+            if not self._sample_new:
                 return None
+            self._sample_new = False
+            self._sample_ready, self._sample_read = self._sample_read, self._sample_ready
             self._river_reads += 1
-        return {"topology": entry, "outcomes": None}
+            return self._sample_read, self._sample_rows
 
     def encoder_status(self) -> Dict[str, int]:
-        """Counts only: entries offered, given to the encoder, and passed over for a newer one."""
-        return {"entries_offered_to_the_body": self._river_entries, "entries_given_to_the_encoder": self._river_reads,
-                "entries_passed_for_a_newer_one": self._river_passed}
+        """Counts only: steps offered, given to the encoder, and passed over for a newer one."""
+        return {"steps_offered_to_the_body": self._river_entries, "steps_given_to_the_encoder": self._river_reads,
+                "steps_passed_for_a_newer_one": self._river_passed}
 
     def health(self) -> SocketHealth:
         h = self._make_health("healthy" if self._loaded else "offline")

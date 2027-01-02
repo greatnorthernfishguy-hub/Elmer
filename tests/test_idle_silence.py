@@ -2,6 +2,8 @@
 Tests for E1 (2026-10-12): protoUniBrain's idle cycles are silence for Flow-Lenia F1.
 
 # ---- Changelog ----
+# [2027-01-01 22:13] DudeMan CC (Claude Opus 5.6, laptop; rework0101 wiring) -- the step reaches the socket as the array a pass filled; what is
+#   asserted is unchanged.
 # [2026-12-29 22:12] DudeMan CC (laptop; brief conduit1229 addendum 15) -- the entry reaches the socket from the intake (offer_entry), the
 #   file being read by core/mind_conduit.py; what is asserted is unchanged.
 # [2026-12-29 13:28] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 PART B) -- the River here is the mind's conduit
@@ -20,8 +22,6 @@ Tests for E1 (2026-10-12): protoUniBrain's idle cycles are silence for Flow-Leni
 """
 
 import contextlib
-import os
-import sys
 import types
 
 import numpy as np
@@ -31,31 +31,18 @@ torch = pytest.importorskip("torch")
 
 import core.proto_brain_socket as pbs  # noqa: E402
 from core.base_socket import GraphSnapshot  # noqa: E402
-from core.mind_conduit import MindConduitReader  # noqa: E402
 
 
 @pytest.fixture
-def medium(monkeypatch, tmp_path):
-    """[2026-12-29] the River the proto reads is the mind's own conduit: returns add(timestep), which writes one
-    step entry with the real wheel under a made-up ET_TRACTS_DIR."""
-    import msgpack
-    import ng_tract
-    monkeypatch.setenv("ET_TRACTS_DIR", str(tmp_path / "tracts"))
-    tract = str(tmp_path / "tracts" / "neurograph" / "proto_unibrain.tract")
-    os.makedirs(os.path.dirname(tract))
+def medium(monkeypatch):
+    """[2027-01-01] what a pass of the intake leaves for the body: returns add(timestep, sock), one step of the mind in the socket's own array."""
     monkeypatch.setattr(pbs, "_torch", torch)
 
     def add(timestep, sock):
-        raw = msgpack.packb({"timestep": timestep, "fired_node_ids": ["n"], "fired_hyperedge_ids": [],
-                             "synapses_pruned": 0, "synapses_sprouted": 0, "predictions_confirmed": 0,
-                             "predictions_surprised": 0}, use_bin_type=True)
-        ng_tract.deposit_topology(raw, "neurograph", [tract])
-        reader = MindConduitReader()                       # what the intake does: read, acknowledge, offer the newest
-        assert reader.begin()
-        for frame in reader.frames():
-            reader.ack(frame)
-            sock.offer_entry(frame.entry)
-        reader.close()
+        a = sock.sample_to_fill()
+        a[:] = 0
+        a[0, 0], a[0, 7] = 0.01, timestep / 10000
+        sock.sample_filled(0)
 
     return types.SimpleNamespace(add=add)
 
@@ -64,8 +51,8 @@ class _Brain:
     def __init__(self):
         self.seen = []
 
-        def encoder(topology_delta=None, outcome_embeddings=None, autonomic_state=None):
-            self.seen.append(0 if topology_delta is None else 1)
+        def encoder(step_sample=None, step_rows=0, autonomic_state=None):
+            self.seen.append(0 if step_sample is None else 1)
             return torch.zeros(1, 3, 8)
 
         def body(**kw):

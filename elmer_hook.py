@@ -19,6 +19,23 @@ stats() / health():
     and autonomic state.
 
 # ---- Changelog ----
+# [2027-01-01 22:05] DudeMan CC (Claude Opus 5.6, laptop; rework0101 wiring; law review 50) -- the body hears the mind, the Rust way
+#   What: (1) take_from(carrier): the host gives Elmer the carrier that the mind's step writes its frames into (ng_tract.StepCarrier). Elmer passes it to its own
+#             core and does nothing else with it.
+#         (2) _take_in_the_mind(), one call on the pulse (LAW 8), after its other tasks: NGLiteCore.take_in deposits the direction of every fired node, whole frames,
+#             uncapped, raw, into Elmer's ONE existing substrate, behind its own rim, in Rust. A rim catch is counted and its learning frozen; the frame is
+#             still walked whole. A rim that is not whole takes nothing in, and says so.
+#         (3) What did not get in is said from the pass's own counts, by name, at most one line a minute per kind (_say_what_was_lost).
+#         (4) The encoder's sample of the newest step goes to the proto socket in an array made once.
+#         (5) _look_at_the_load(), once: a saved state that was refused is one ERROR naming the file, and Elmer learns nothing in this run; one that the core loaded
+#             with something left out is one ERROR with the counts, and a copy of the file is kept before the first save.
+#         (6) _save_own_substrate(): the outcome count is taken once after the load and before each save, never read back out of the saved file (that unpacked the
+#             whole substrate into Python for one number); NGLite.save() is called as NGEcosystem.save() calls it, so its error is seen; a file that somebody else
+#             has written since is not written over.
+#         (7) _core_of_the_substrate(): the one place that reads the Rust core, and checks the methods it is asked for.
+#         core/mind_conduit.py, the reader of a file, is deleted; the entries of 2026-12-29 to 31 below speak of it.
+#   Why:  Josh 2026-12-29: "Just deposits and buckets"; 2026-12-31, on needless crossings into Python; and "I despise any and all silent failures".
+#   How:  the wheel's own calls; no vendored file touched. NOTHING READS THESE DEPOSITS AS INTENT YET (as before).
 # [2026-12-31 23:30] DudeMan CC (laptop; brief conduit1229; the executive's word of 2026-12-31) -- start() marks the hook started only when the engine is
 #   What: a start() that meets the background start still running answers already_started and leaves the mark to that start. Why: it set the
 #         mark at once, while the engine had no substrate yet. How: one look at the engine's own two flags. Standalone Elmer only: the host
@@ -261,6 +278,24 @@ def _elmer_health_surprise(m: dict) -> float:
 _LEFT_OUT = ("nodes_left_out", "links_left_out", "prototypes_dropped", "rim_vectors_kept", "rim_nodes_restored", "rim_nodes_from_state")
 # What the intake calls on the core.
 _CORE_METHODS = ("bind_target", "take_in", "rim", "get_stats", "take_in_fields", "take_in_figures")
+# What a fired direction is deposited as leading to: the name, success and strength this hook's River intake has always given a vector that brings none.
+_TARGET = "river:event"
+# The share of one pulse's interval a pass may use; the rest of a backlog stays in the ring for the next pulse.
+_PULSE_SHARE = 0.5
+# What a pass says did not get in: the pass's own count, the level, the words. Everything else of a pass is status only.
+_LOST = (
+    ("frames_lost", logging.ERROR, "frames were written over in the ring before this body took them in"),
+    ("frames_damaged", logging.ERROR, "frames in the ring were damaged and passed"),
+    ("frames_other_format", logging.ERROR, "frames in the ring are not of this wheel's format and were passed"),
+    ("frames_malformed", logging.ERROR, "frames in the ring break their own format and were passed"),
+    ("directions_refused", logging.ERROR, "directions could not be read as numbers and were passed"),
+    ("core_refused", logging.ERROR, "directions were refused by the core of Elmer's substrate and passed"),
+    ("nodes_without_direction", logging.WARNING, "fired nodes came without a direction (the mind held none)"),
+    ("sample_not_written", logging.WARNING, "times the encoder's sample could not be written"),
+    ("busy", logging.WARNING, "passes found another pass running and did nothing"),
+)
+_DAMAGE = ("damaged_no_envelope", "damaged_version_or_type", "damaged_length", "damaged_crc")
+_BACKLOG_PULSES = 3                         # so many passes in a row ended by their time = said
 _STOP_WAIT_S = 20.0                         # how long stop() waits for this hook's own threads to end
 
 
@@ -500,7 +535,10 @@ class ElmerHook(OpenClawAdapter):
         self._bucket_commons_substrate()
         # Deposit Elmer's substrate health to Commons for THC/Immunis (#329).
         self._deposit_health_to_commons()
-        # What Elmer learned goes to disk, whatever it was learned from.
+        # What the mind did, after them: a backlog can then never keep the pulse from its other tasks. The ONE call site; it lives on
+        # this pulse (LAW 8), not under a text turn.
+        self._take_in_the_mind()
+        # What Elmer learned goes to disk: a task of its own, outside the pass's share of the time, whatever it was learned from.
         self._save_own_substrate()
         self._owed()
 
@@ -594,6 +632,13 @@ class ElmerHook(OpenClawAdapter):
         self._river_events_no_substrate = 0   # of those, because there was no substrate to take them in
         self._pulse_errors = 0                # pulse cycles that raised (ERROR)
         self._say = Say(logger)               # at once, then one line a minute per kind
+        self._carrier: Any = None                      # what the host gave (take_from); this hook only passes it on
+        self._hearing: Any = None                      # the core that was bound, and the places of its counts
+        self._at: Dict[str, int] = {}
+        self._mind_counts = {"passes": 0, "pass_ms_sum": 0, "pass_ms_max": 0, "pass_failures": 0, "passes_without_a_core": 0, "passes_without_a_body": 0}
+        self._lost_so_far: Dict[str, int] = {}         # by the names of _LOST
+        self._deaf_since: Optional[float] = None       # since when nothing could be taken in
+        self._backlog_run = 0                          # passes in a row that ended by their time
         self._load_seen = False                        # _look_at_the_load() has run
         self._load_left_out: Dict[str, int] = {}       # what the load left out of the saved state, by the core's names
         self._copy_owed = False                        # the file is copied before the first save
@@ -603,6 +648,75 @@ class ElmerHook(OpenClawAdapter):
         self._saved_outcomes: Optional[int] = None     # the outcome count of the saved file: the loaded one's, then the last save's
         self._saved_at: Optional[float] = None         # when this process last saved
         self._save_counts = {"substrate_saves": 0, "substrate_save_failures": 0, "substrate_save_ms_last": 0.0, "substrate_save_ms_max": 0.0}
+
+    def take_from(self, carrier: Any) -> None:
+        """The host gives Elmer the carrier of the mind's steps. From the next pulse on, Elmer's own core takes in from it."""
+        self._carrier = carrier
+
+    def _take_in_the_mind(self) -> None:
+        """One pass of Elmer's own core over what the mind did since the last one: one call; the deposits, the rim and the sample are made in Rust."""
+        if self._carrier is None or not self._started:
+            return                                      # nobody gave one, or the engine is not up: the ring keeps it
+        c, core = self._mind_counts, self._core_of_the_substrate()
+        if core is None:
+            c["passes_without_a_core"] += 1
+            self._deaf_since = self._deaf_since or time.monotonic()
+            return
+        interval = self._conversation_interval if self._in_conversation else self._resting_interval
+        t0 = time.monotonic()
+        try:
+            if core is not self._hearing:
+                core.bind_target(_TARGET)
+                self._at = {name: i for i, name in enumerate(core.take_in_fields())}
+                self._hearing = core
+            sock = self._body_socket()
+            taken = core.take_in(self._carrier, True, 1.0, 0, _PULSE_SHARE * interval, None if sock is None else sock.sample_to_fill())
+            self._say_what_was_lost(core, taken)
+            if sock is None:
+                c["passes_without_a_body"] += 1         # a state, not a loss: the directions were taken in all the same
+            elif taken[self._at["sample_written"]]:
+                sock.sample_filled(taken[self._at["sample_hyperedge_rows"]])
+        except Exception as exc:
+            c["pass_failures"] += 1
+            self._say(logging.ERROR, "pass", "The mind's steps: a pass failed (%s: %s); %d failures so far", type(exc).__name__, exc, c["pass_failures"])
+        ms = int((time.monotonic() - t0) * 1000)
+        c["passes"] += 1
+        c["pass_ms_sum"] += ms
+        c["pass_ms_max"] = max(c["pass_ms_max"], ms)
+
+    def _body_socket(self) -> Any:
+        manager = getattr(self._engine, "_socket_manager", None)
+        return manager.get_socket("elmer:proto_unibrain") if manager is not None else None
+
+    def _say_what_was_lost(self, core: Any, taken: Any) -> None:
+        """From the counts of one pass: what did not get in, each kind under its own name. `taken` is this pass's alone, so these are what changed."""
+        at = self._at
+        deaf = None
+        if not taken[at["busy"]]:
+            if taken[at["strength_refused"]]:
+                deaf = "the core refuses the strength: %s" % core.take_in_figures()["last_refusal"]
+            elif not taken[at["rim_whole"]]:
+                deaf = "the Cricket rim is not whole: %d of %d entries stand" % (taken[at["rim_present"]], taken[at["rim_seeded"]])
+        if deaf is None:
+            self._deaf_since = None
+        else:
+            self._deaf_since = self._deaf_since or time.monotonic()
+            self._say(logging.ERROR, "deaf", "The mind's steps: NOTHING is taken in, for %.0f s now: %s. %d frames wait in the ring",
+                      time.monotonic() - self._deaf_since, deaf, taken[at["frames_not_read"]])
+        for name, level, words in _LOST:
+            n = taken[at["nodes"]] - taken[at["directions"]] if name == "nodes_without_direction" else taken[at[name]]
+            if n:
+                self._lost_so_far[name] = self._lost_so_far.get(name, 0) + n
+                more = ""
+                if name == "core_refused":
+                    more = "; the last: %s" % core.take_in_figures()["last_refusal"]
+                elif name == "frames_damaged":
+                    more = "; %s" % ", ".join("%s %d" % (k, taken[at[k]]) for k in _DAMAGE if taken[at[k]])
+                self._say(level, name, "The mind's steps: %d %s%s; %d so far", n, words, more, self._lost_so_far[name])
+        self._backlog_run = self._backlog_run + 1 if taken[at["stopped_on_budget"]] else 0
+        if self._backlog_run >= _BACKLOG_PULSES:
+            self._say(logging.WARNING, "backlog", "The mind's steps: the body is behind: %d passes in a row ended by their time; %d frames wait in the ring",
+                      self._backlog_run, taken[at["frames_not_read"]])
 
     def _look_at_the_load(self) -> None:
         """Once, when the engine is up and before anything is learned: what became of the saved substrate. Never raises.
@@ -706,7 +820,7 @@ class ElmerHook(OpenClawAdapter):
             out["substrate_save_error"] = type(exc).__name__
         return out
 
-    def _conduit_status(self) -> Dict[str, Any]:
+    def _mind_status(self) -> Dict[str, Any]:
         """Counts only: what came from the mind, what became of it, and what the River intake did with events."""
         out: Dict[str, Any] = {
             "events_seen": self._river_events_seen,
@@ -716,7 +830,14 @@ class ElmerHook(OpenClawAdapter):
             "events_not_taken_in": self._river_events_failed,
             "events_without_a_substrate": self._river_events_no_substrate,
             "pulse_errors": self._pulse_errors,
+            "given_a_carrier": self._carrier is not None,
+            "load_left_out": dict(self._load_left_out),
+            "deaf_for_s": None if self._deaf_since is None else round(time.monotonic() - self._deaf_since),
         }
+        out.update(self._mind_counts)
+        if self._hearing is not None:
+            out["rim"] = self._hearing.rim()
+            out.update(self._hearing.take_in_figures())
         out.update(self._substrate_save_status())
         try:
             manager = getattr(self._engine, "_socket_manager", None)
@@ -891,7 +1012,7 @@ class ElmerHook(OpenClawAdapter):
             return not alive
         pulse = getattr(self, "_pulse_thread", None)
         if pulse is not None and pulse.name in alive:
-            logger.error("Elmer: the pulse did not end within %.0f s: nothing is saved and nothing torn down under it; the last verified "
+            logger.error("Elmer: the pulse did not end within %.0f s: nothing is saved and nothing torn down under it; the last good "
                          "save of its substrate: %s", _STOP_WAIT_S, self._last_save_said())
             return False
         self._save_own_substrate()                      # first: ending the body can take long
@@ -1035,7 +1156,7 @@ class ElmerHook(OpenClawAdapter):
         pipelines = h.get("pipelines") or {}
         return {
             "started": True,
-            "mind_conduit": self._conduit_status(),
+            "the_mind": self._mind_status(),
             "autonomic_state": h.get("autonomic_state", "PARASYMPATHETIC"),
             "process_count": h.get("process_count", 0),
             "proto_unibrain": sockets.get("elmer:proto_unibrain", {}).get("status", "offline"),
