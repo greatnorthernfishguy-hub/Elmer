@@ -192,6 +192,28 @@ def test_a_core_that_never_had_a_rim_takes_nothing_in(rig, tmp_path, caplog):
     assert eco._ng.node_count() == 0 and "0 of 0 entries" in caplog.text and mind.carrier.figures()["frames_not_read"] == 1
 
 
+def test_while_the_rim_is_not_whole_the_encoders_sample_is_not_filled_either(rig, tmp_path):
+    """The architect's ground (LAW 1): the sample is a read of the same raw frame inside the same take_in, so behind the same rim. With the real core."""
+    if not ENGINE:
+        pytest.skip("BODY_HEARS_ENGINE_TREE is not set: no engine to take a real step")
+    sock, _eco, _hook = rig
+    NGEcosystem.reset_instance("elmer")
+    eco = own._make_instance(tmp_path / "bare", rim=[])
+    hook, mind = own._make_hook(eco, sock), Mind()
+    hook.take_from(mind.carrier)
+    for a in (sock._sample_fill, sock._sample_ready, sock._sample_read):
+        a[:] = 7.0
+    mind.step([_far(1), _far(2)], group=True)
+    for _ in range(3):
+        hook._pulse_cycle()
+    assert all((a == 7.0).all() for a in (sock._sample_fill, sock._sample_ready, sock._sample_read)), "not a number of the frame reached the body"
+    assert sock._read_river_delta() is None and hook._mind_status()["samples_written"] == 0 and mind.carrier.figures()["frames_not_read"] == 1
+    eco._ng._core.seed_constitutional(_rim())                         # the rim is whole now: the same frame, both ways at once
+    hook._pulse_cycle()
+    sample, rows = sock._read_river_delta()
+    assert rows == 1 and sample[0][0] == np.float32(0.02) and hook._mind_status()["deposited"] == 2
+
+
 # ---------------------------------------------------------------- what is lost is said
 
 def test_a_body_slower_than_the_mind_loses_frames_and_says_how_many(rig, monkeypatch, caplog):
@@ -465,6 +487,37 @@ def test_elmer_only_passes_the_carrier_on():
     for rel in own._own_sources():
         if rel != "elmer_hook.py":
             assert "_carrier" not in open(os.path.join(ROOT, rel)).read() and "StepCarrier" not in open(os.path.join(ROOT, rel)).read(), rel
+
+
+def test_elmer_holds_nothing_of_the_mind_but_the_carrier(heard):
+    """L6 on the living objects: whatever can be reached from the hook after real pulses, without going through the carrier, is nothing of the mind's."""
+    import gc
+    mind, _sock, _eco, hook = heard
+    for k in range(3):
+        mind.step([_far(k)], group=True)
+        hook._pulse_cycle()
+    g = mind.g
+    minds = {id(x): n for n, x in (("the graph", g), ("its nodes", g.nodes), ("its links", g.synapses), ("its groups", g.hyperedges), ("its predictions", g._pb),
+                                   ("a node", g.nodes["n0"]))}
+    seen, queue, carriers = set(), [hook], []
+    while queue:
+        x = queue.pop()
+        if id(x) in seen or isinstance(x, (types.ModuleType, type)):
+            continue
+        seen.add(id(x))
+        assert id(x) not in minds, "Elmer can reach %s" % minds[id(x)]
+        if type(x).__name__ == "StepCarrier":
+            carriers.append(x)
+            continue                                                  # what it holds is its own: see the next assertions
+        if isinstance(x, types.FunctionType):                         # its closure and defaults, not the module it was written in
+            queue.extend([x.__closure__, x.__defaults__, x.__dict__])
+        else:
+            queue.extend(r for r in gc.get_referents(x) if not (isinstance(r, dict) and "__builtins__" in r))
+    assert carriers == [mind.carrier] and len(seen) > 100, "the walk did reach into the hook"
+    public = sorted(n for n in dir(mind.carrier) if not n.startswith("_"))
+    assert public == ["append_step", "figures", "last_frame"], "no attribute of the carrier hands out a store"
+    f = mind.carrier.figures()
+    assert all(type(v) in (int, bool) for v in f.values()) and not any("n0" in k for k in f), "figures(): counts, no id and no value of the mind"
 
 
 def test_nothing_reads_or_writes_the_old_path():
