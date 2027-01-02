@@ -71,6 +71,14 @@ class Mind:
 
 
 @pytest.fixture
+def not_yet_given(rig):
+    """(mind, hook that its host has given nothing)."""
+    if not ENGINE:
+        pytest.skip("MIND_BUCKET_ENGINE_TREE is not set: no engine to take a real step")
+    return Mind(), rig[2]
+
+
+@pytest.fixture
 def dipping(rig):
     """(mind, socket, substrate instance, hook that was given its bucket)."""
     if not ENGINE:
@@ -230,12 +238,11 @@ def _holders_of(roots, start):
     return sorted(found), len(seen)
 
 
-def test_the_new_wiring_adds_no_reference_to_the_mind_beyond_the_bucket(dipping):
+def test_the_new_wiring_adds_no_reference_to_the_mind_beyond_the_bucket(not_yet_given):
     """Review 8, medium 3. NOT "Elmer cannot reach the mind": in the hosted process it can, by the body it lends to the Tonic
     (hook._engine._brain_switcher._tonic_engines[*]._graph), which is older and was ruled proper on 2026-09-24. That wiring is made here too. What is shown: the
     objects that refer to the mind's graph, its stores or its predictions are the same before the bucket is given and after real dips with it."""
-    mind, _sock, _eco, hook = dipping
-    bucket, hook._bucket = hook._bucket, None
+    mind, hook = not_yet_given
 
     class TonicEngine:
         def __init__(self, graph):
@@ -248,11 +255,11 @@ def test_the_new_wiring_adds_no_reference_to_the_mind_beyond_the_bucket(dipping)
         hook._pulse_cycle()
     before, size = _holders_of(roots, hook)
     assert ("TonicEngine", "graph") in before and size > 10000, "the walk does find the lending, and goes through the modules"
-    hook.take_bucket(bucket)
+    hook.take_bucket(mind.bucket())
     for k in range(3):
         mind.step([_far(10 + k), _far(50 + k)])
         hook._pulse_cycle()
-    assert hook.intake_figures()["learned"] == 8, "the two from before it was given, and six: real dips"
+    assert hook.intake_figures()["learned"] == 6, "real dips"
     after, _size = _holders_of(roots, hook)
     assert after == before
 
@@ -375,7 +382,7 @@ def test_the_rows_wait_for_a_body_and_go_to_the_one_that_comes_and_to_the_one_th
     hook._pulse_cycle()                                               # a dip that learned nothing
     st = hook._mind_status()
     assert (st["rows_owed_to_the_body"], st["rows_waiting_for_the_encoder"]) == (False, 2) and "socket_status_error" not in st
-    assert first._take_own_rows()[1] == 2
+    assert first._take_own_rows()[1] == 2 and hook._mind_status()["rows_waiting_for_the_encoder"] == 0
     hook._pulse_cycle()
     assert first._take_own_rows() is None, "given once"
     second = ProtoUniBrainSocket()

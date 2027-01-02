@@ -161,6 +161,19 @@ def test_two_readers_never_share_an_array_with_each_other_or_with_the_writer(med
     assert not np.shares_memory(a, b)
 
 
+def test_a_reader_waits_for_the_lock_of_an_exchange(medium):
+    import threading
+    s, got = _socket(_Engine()), []
+    _learned(s, 0.5)
+    reader = threading.Thread(target=lambda: got.append(s._take_own_rows()), daemon=True)
+    with s._rows_lock:                                    # an exchange is going on
+        reader.start()
+        reader.join(0.2)
+        assert got == [], "nothing is copied meanwhile"
+    reader.join(10)
+    assert got[0][1] == 1
+
+
 def test_two_readers_beside_a_writer_see_only_whole_writes(medium):
     import threading
     s, stop, bad, got = _socket(_Engine()), threading.Event(), [], []
