@@ -2,8 +2,6 @@
 Tests for E1 (2026-10-12): protoUniBrain's idle cycles are silence for Flow-Lenia F1.
 
 # ---- Changelog ----
-# [2027-01-02 11:00] DudeMan CC (Claude Opus 5.6, laptop; the architect: an organ has one bucket) -- the body reads no Commons: a Commons or an embedder that is touched
-#   fails the test; traffic is what Elmer's own substrate gave, and nothing else.
 # [2027-01-02 03:55] DudeMan CC (Claude Opus 5.6, laptop; outside review 8, high 2) -- two readers of Elmer's rows
 # [2027-01-02 02:52] DudeMan CC (Claude Opus 5.6, laptop) -- each array lent to Elmer's core owns its data (the final wheel takes no view)
 # [2027-01-02] DudeMan CC (Claude Opus 5.6, laptop; order "the bucket on the mind") -- Elmer's own nodes are traffic too, once after each dip that taught it
@@ -30,30 +28,30 @@ torch = pytest.importorskip("torch")
 
 import core.proto_brain_socket as pbs  # noqa: E402
 from core.base_socket import GraphSnapshot  # noqa: E402
+from tests.test_river_feed import _FakeCommons  # noqa: E402
 
 
-@pytest.fixture(autouse=True)
-def touched(monkeypatch):
-    """The names asked of a Commons or an embedder while a test runs: the body asks none."""
-    asked = []
-
-    class Forbidden(types.ModuleType):
-        def __getattr__(self, name):
-            if not name.startswith("__"):
-                asked.append("%s.%s" % (self.__name__, name))
-            raise AttributeError(name)
-    for name in ("commons", "ng_embed"):
-        monkeypatch.setitem(sys.modules, name, Forbidden(name))
+@pytest.fixture
+def medium(monkeypatch):
+    m = _FakeCommons()
+    commons_mod = types.ModuleType("commons")
+    commons_mod.get_commons = lambda config=None: m
+    monkeypatch.setitem(sys.modules, "commons", commons_mod)
+    embed_mod = types.ModuleType("ng_embed")
+    embed_mod.embed = lambda text: np.ones(768, dtype=np.float32)
+    monkeypatch.setitem(sys.modules, "ng_embed", embed_mod)
     monkeypatch.setattr(pbs, "_torch", torch)
-    yield asked
-    assert asked == [], "the body has one intake"
+    return m
 
 
 class _Brain:
     def __init__(self):
+        self.seen = []
+
         self.rows = []
 
-        def encoder(autonomic_state=None, own_rows=None, n_own_rows=0):
+        def encoder(outcome_embeddings=None, autonomic_state=None, own_rows=None, n_own_rows=0):
+            self.seen.append(0 if outcome_embeddings is None else len(outcome_embeddings))
             self.rows.append(None if own_rows is None else (own_rows[1:1 + n_own_rows, 4].tolist()))
             return torch.zeros(1, 3, 8)
 
@@ -103,47 +101,20 @@ def _socket(engine):
     return s
 
 
-def test_idle_cycle_is_captured_as_silence_and_what_elmer_learned_as_traffic():
+def test_idle_cycle_is_captured_as_silence_and_river_cycle_as_traffic(medium):
     eng = _Engine()
     s = _socket(eng)
     snap = GraphSnapshot.empty()
-    s.process(snap, {})                                   # nothing learned: the encoder's idle filler
-    _learned(s, 0.5)
-    s.process(snap, {})
+    s.process(snap, {})                                   # empty River: the encoder's idle filler
+    medium.add("cc:experience:a", 100.0, {"text": "a real turn"}, None)
+    s.process(snap, {})                                   # one River entry
     s.process(snap, {})                                   # nothing new again
-    assert s._brain.rows == [None, [0.5], None]
+    assert s._brain.seen == [0, 1, 0]
     assert eng.captures == [False, True, False]
     assert s._error_count == 0
 
 
-def test_a_commons_with_new_rows_is_not_the_bodys_to_read(monkeypatch):
-    """The architect's ruling of 2027-01-02: one bucket. Tool results and the harness's prompts lie in the Commons; the body's cycle stays idle."""
-    asked = []
-
-    def bucket_recent(**k):
-        asked.append(k)
-        return [("cc:experience:tool", 0.5, "recency@100.000", {"text": "a tool result"}, np.ones(768, dtype=np.float32))]
-    monkeypatch.setitem(sys.modules, "commons", types.SimpleNamespace(get_commons=lambda config=None: types.SimpleNamespace(bucket_recent=bucket_recent)))
-    monkeypatch.setitem(sys.modules, "ng_embed", types.SimpleNamespace(embed=lambda text: np.ones(768, dtype=np.float32)))
-    eng = _Engine()
-    s = _socket(eng)
-    s.process(GraphSnapshot.empty(), {})
-    assert asked == [] and eng.captures == [False] and s._brain.rows == [None] and s._error_count == 0
-
-
-def test_nothing_of_the_second_intake_is_left():
-    import ast
-    import os
-    root = os.path.dirname(os.path.dirname(os.path.abspath(pbs.__file__)))
-    for rel in ("core/proto_brain_socket.py", "scripts/proto_flow_f0_restore.py"):
-        names = set()
-        for n in ast.walk(ast.parse(open(os.path.join(root, rel)).read())):
-            names |= {getattr(n, k, None) for k in ("id", "attr", "name", "module", "arg")}
-        assert not names & {"commons", "get_commons", "bucket_recent", "Commons", "_read_river_delta", "_river_row_vector", "_river_since", "_RIVER_BUCKET_LIMIT",
-                            "ng_embed", "read_commons_outcomes"}, rel
-
-
-def test_engine_without_traffic_keyword_keeps_the_old_call():
+def test_engine_without_traffic_keyword_keeps_the_old_call(medium):
     eng = _OldEngine()
     s = _socket(eng)
     s.process(GraphSnapshot.empty(), {})
@@ -159,17 +130,23 @@ def _learned(sock, *often):
     sock.rows_filled(len(often))
 
 
-def test_of_two_dips_before_a_cycle_the_later_stands():
+def test_elmers_own_nodes_are_traffic_once_and_go_in_one_forward_with_the_commons(medium):
     eng = _Engine()
     s = _socket(eng)
+    snap = GraphSnapshot.empty()
+    s.process(snap, {})                                   # neither
+    _learned(s, 0.5, 0.25)
+    s.process(snap, {})                                   # only what Elmer learned
+    s.process(snap, {})                                   # nothing learned since: silence
     _learned(s, 0.5)
-    _learned(s, 0.75, 0.5)
-    s.process(GraphSnapshot.empty(), {})
-    s.process(GraphSnapshot.empty(), {})
-    assert s._brain.rows == [[0.75, 0.5], None] and eng.captures == [True, False] and s._error_count == 0
+    _learned(s, 0.75, 0.5)                                # two dips before the next cycle: the later one stands
+    medium.add("cc:experience:tool", 100.0, {"text": "a tool result"}, None)
+    s.process(snap, {})                                   # both, in one forward
+    assert s._brain.seen == [0, 0, 0, 1] and s._brain.rows == [None, [0.5, 0.25], None, [0.75, 0.5]]
+    assert eng.captures == [False, True, False, True] and s._error_count == 0
 
 
-def test_two_readers_never_share_an_array_with_each_other_or_with_the_writer():
+def test_two_readers_never_share_an_array_with_each_other_or_with_the_writer(medium):
     """Review 8, high 2: a text turn and the drain both read. In the order that broke it: A takes, a dip, B takes, two more dips; A still reads."""
     s = _socket(_Engine())
     _learned(s, 0.5)
@@ -184,7 +161,7 @@ def test_two_readers_never_share_an_array_with_each_other_or_with_the_writer():
     assert not np.shares_memory(a, b)
 
 
-def test_a_reader_waits_for_the_lock_of_an_exchange():
+def test_a_reader_waits_for_the_lock_of_an_exchange(medium):
     import threading
     s, got = _socket(_Engine()), []
     _learned(s, 0.5)
@@ -197,7 +174,7 @@ def test_a_reader_waits_for_the_lock_of_an_exchange():
     assert got[0][1] == 1
 
 
-def test_two_reader_threads_keep_what_they_took_through_the_order_that_broke_it():
+def test_two_reader_threads_keep_what_they_took_through_the_order_that_broke_it(medium):
     """Coordinated, not hoped for: in every round A takes, the writer writes, B takes, the writer writes twice and begins a third; then both look at what they hold."""
     import threading
     s, rounds, bad, seen = _socket(_Engine()), 200, [], []
@@ -245,7 +222,7 @@ def test_two_reader_threads_keep_what_they_took_through_the_order_that_broke_it(
     assert bad == [] and len(seen) == 2 * rounds
 
 
-def test_every_array_lent_to_the_core_owns_its_data_and_is_what_encoder_rows_takes():
+def test_every_array_lent_to_the_core_owns_its_data_and_is_what_encoder_rows_takes(medium):
     """The wheel refuses a view, a read-only array, another type or order with a ValueError: both are lent in turn."""
     import ng_tract
     core = ng_tract._NGLiteCore("body", {"receptor_layer_enabled": False})

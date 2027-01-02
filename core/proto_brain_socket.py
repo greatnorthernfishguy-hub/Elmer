@@ -9,11 +9,6 @@ Runs alongside the frozen BrainSocket. The frozen one is the stable
 reference. This one is alive and learning.
 
 # ---- Changelog ----
-# [2027-01-02 11:00] DudeMan CC (Claude Opus 5.6, laptop; the architect's ruling: an organ has one bucket, not two) -- the body's read of the Commons is REMOVED
-#   What: _read_river_delta(), _river_row_vector(), _RIVER_BUCKET_LIMIT and the watermark are gone, with their tests and the F0 tool's --commons. What the encoder gets
-#         is Elmer's own substrate (_take_own_rows), filled by Elmer's one bucket on the mind; a cycle without it is the idle cycle.
-#   Why:  it was a second intake beside the dip, and it made Python objects of every row and embedded their text again (BTF: zero inflation, Rust owns the data path).
-#   How:  removed, nothing put in its place. The entries of 2026-10-11 and 2027-01-02 below speak of it.
 # [2027-01-02 03:55] DudeMan CC (Claude Opus 5.6, laptop; outside review 8, high 2) -- a reader of the rows gets its own copy
 #   What: _take_own_rows() copies the 65 x 8 numbers (2 kB) under the lock; the third array and its exchange are gone. Why: a text turn (SocketManager.route) and the
 #         background drain both call process(): the second reader gave the first one's array back to the writer. How: what a reader holds nobody else has.
@@ -236,6 +231,13 @@ _WEIGHT_STATS_LOG_PATH = os.path.expanduser("~/.elmer/weight_stats.jsonl")
 _ADAPTER_STUCK_THRESHOLD = 200     # consecutive saturated steps before kick
 _ADAPTER_SAT_THRESHOLD = 0.75      # fraction of decoder signals pegged at 0/1 = stuck
 
+# River bucket width: at most this many of the newest not-yet-seen Commons deposits per process() cycle.
+# The CC deposits about one per minute (one per 60 s drain cycle); each text deposit is embedded here, and
+# ng_embed measured 5.7 s per ~1.6 kB CC text on this laptop (warm, nice 10, live daemon running), so the cap
+# bounds the extra work outside the body lock to ~25 s after a restart or a burst. Older entries of a burst
+# beyond the cap are skipped (the watermark moves to the newest): the bucket samples the stream.
+_RIVER_BUCKET_LIMIT = 4
+
 # The array Elmer's core writes its own nodes into: row 0 = the 8 global numbers, then as many nodes as the encoder takes (GraphEncoder.max_positions).
 _OWN_ROWS = 65
 
@@ -323,6 +325,7 @@ class ProtoUniBrainSocket(ElmerSocket):
         self._adapter_stuck_steps = 0
         self._adapter_kick_count = 0
         self._adapter_sat_frac = 0.0
+        self._river_since = 0.0          # Commons recency watermark (newest deposit already read)
         self._rows_lock = threading.Lock()   # the pulse's thread fills; a text turn and the brain drain's thread take
         self._rows_fill, self._rows_ready = (np.zeros((_OWN_ROWS, 8), dtype=np.float32) for _ in range(2))
         self._rows_count = 0             # nodes in the filled one
@@ -515,13 +518,13 @@ class ProtoUniBrainSocket(ElmerSocket):
         logger.info("ProtoUniBrain unloaded")
 
     def process(self, snapshot: GraphSnapshot, context: dict) -> SocketOutput:
-        """Read Elmer's own substrate, run forward pass, deposit raw hidden state to the River.
+        """Read River, run forward pass, deposit raw hidden state back to River.
 
         Law 7: raw in, raw out. The model deposits its full hidden state
         to the River as binary. No decoder in the loop. No signal schema.
         The decoder bucket extracts signals separately.
 
-        mind -> Elmer's bucket -> Elmer's own substrate -> encoder -> transformer -> River.
+        The loop closes: River -> encoder -> transformer -> River.
         """
         if not self._loaded or self._brain is None:
             raise RuntimeError("ProtoUniBrain not loaded")
@@ -532,6 +535,8 @@ class ProtoUniBrainSocket(ElmerSocket):
         try:
             autonomic = context.get('autonomic_state', 'PARASYMPATHETIC')
 
+            # Read latest topology delta from the River (BTF tract)
+            latest_delta = self._read_river_delta()
             # Elmer's own substrate, when a dip taught it something since the last cycle
             _own = self._take_own_rows()
 
@@ -542,13 +547,13 @@ class ProtoUniBrainSocket(ElmerSocket):
             _body_ctx = self._body_lock if self._body_lock is not None else contextlib.nullcontext()
 
             _capture = getattr(self._lenia, "capture_context", None)
-            # E1 (2026-10-12): no input this cycle = the encoder's idle filler = silence for the flow (§4.4)
-            _input = _own is not None
+            # E1 (2026-10-12): no River input this cycle = the encoder's idle filler = silence for the flow (§4.4)
+            _river_input = latest_delta is not None or _own is not None
             if _capture is None:
                 _capture_ctx = contextlib.nullcontext()
             else:
                 try:
-                    _capture_ctx = _capture(traffic=_input)
+                    _capture_ctx = _capture(traffic=_river_input)
                 except TypeError:            # engine.py without the traffic flag: every own forward counts
                     _capture_ctx = _capture()
             _flow_f1 = bool(getattr(self._lenia, "flow_f1_active", False))
@@ -556,7 +561,9 @@ class ProtoUniBrainSocket(ElmerSocket):
             with _body_ctx:
                 # Forward pass — get raw hidden state, NOT decoder output
                 with _torch.no_grad(), _capture_ctx:
+                    _outcomes = latest_delta.get("outcomes") if isinstance(latest_delta, dict) else None
                     inputs_embeds = self._brain.encoder(
+                        outcome_embeddings=_outcomes,
                         autonomic_state=autonomic,
                         **({} if _own is None else {"own_rows": _own[0], "n_own_rows": _own[1]}),
                     )
@@ -1069,6 +1076,83 @@ class ProtoUniBrainSocket(ElmerSocket):
                 return None
             self._rows_new = False
             return self._rows_ready.copy(), self._rows_count
+
+    def _read_river_delta(self):
+        """Read the River's new deposits from the Commons (the recency bucket).
+
+        The River pools in the Commons: NeuroGraph deposits its fired-node topology, raw conversation
+        experience and outcomes there (medium-propagation, no addressed tracts), and so do the peers. This
+        bucket takes the deposits newer than the last read, oldest first, at most _RIVER_BUCKET_LIMIT, and
+        turns each into one 768-d embedding for the encoder's outcome path: the deposit's raw text embedded
+        here (LAW 7: interpretation at the bucket) when it carries text, else the deposit's own embedding.
+
+        Returns {'topology': None, 'outcomes': List[np.ndarray]} or None when nothing new arrived (the
+        encoder's idle path).
+
+        # ---- Changelog ----
+        # [2026-10-11] Claude Code (Opus 5.5, lane river-feed-fix) — read the Commons, not a dead tract
+        #   What: replaced the tracts/neurograph/proto_unibrain.tract + .cursor reader with a Commons
+        #         bucket_recent(since=watermark, with_embedding=True) read. Same name, same return shape.
+        #   Why:  no writer of tracts/neurograph/<peer>.tract exists since Commons Track 2 (NeuroGraph
+        #         neurograph_rpc._deposit_*_to_river -> commons.deposit); see the module changelog.
+        #   How:  the process's Commons via commons.get_commons() (the host decides which medium that is);
+        #         watermark = the newest recency timestamp read; failures log once per cycle at ERROR, as before.
+        # [2026-05-25] CC — Fix #251 / #249 (topology entries, BTF magic, cursor) — superseded by the above.
+        # -------------------
+        """
+        try:
+            from commons import get_commons
+            medium = get_commons()
+            rows = medium.bucket_recent(limit=_RIVER_BUCKET_LIMIT, since=self._river_since,
+                                        with_embedding=True)
+            if not rows:
+                return None
+            embeddings = []
+            newest = self._river_since
+            for row in reversed(rows):           # bucket_recent is newest first; the encoder wants oldest first
+                ts, vec = self._river_row_vector(row)
+                newest = max(newest, ts if ts is not None else newest)
+                if vec is not None:
+                    embeddings.append(vec)
+            self._river_since = newest
+            if not embeddings:
+                return None
+            return {"topology": None, "outcomes": embeddings}
+
+        except Exception as exc:
+            logger.error("River read failed: %s", exc)
+            return None
+
+
+    @staticmethod
+    def _river_row_vector(row):
+        """One Commons recency-bucket row -> (deposit timestamp upper edge or None, 768-d float32 vector or None).
+
+        The deposit's raw text (metadata text / user_text / assistant_text) embedded with ng_embed when it
+        carries text (LAW 7: interpretation at the bucket), else the deposit's own embedding. Shared with the
+        F0 tool (scripts/proto_flow_f0_restore.py --commons) so the probe sees the River exactly as process() does.
+        """
+        _tid, _w, reasoning, meta, emb = row[:5]
+        try:
+            # Commons.bucket_recent reports the recency as "recency@<ts:.3f>" (rounded to the ms), so the real
+            # last_updated can lie up to 0.5 ms above the printed value: return the upper edge, or a since=<ts>
+            # watermark would hand the same deposit back on the next cycle.
+            ts = float(str(reasoning).rsplit("@", 1)[1]) + 0.0005
+        except Exception:
+            ts = None
+        text = ""
+        if isinstance(meta, dict):
+            text = "\n\n".join(str(meta[k]) for k in ("text", "user_text", "assistant_text") if meta.get(k))
+        vec = None
+        if text:
+            from ng_embed import embed
+            vec = embed(text)
+        elif emb is not None:
+            vec = emb
+        if vec is None:
+            return ts, None
+        vec = np.asarray(vec, dtype=np.float32).reshape(-1)
+        return ts, (vec if vec.size else None)
 
     def health(self) -> SocketHealth:
         h = self._make_health("healthy" if self._loaded else "offline")

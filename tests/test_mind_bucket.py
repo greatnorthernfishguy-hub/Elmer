@@ -160,7 +160,7 @@ def test_with_no_step_between_two_pulses_the_second_teaches_nothing_and_is_count
 
 @needs_engine
 @pytest.mark.skipif(not UNIAI, reason="MIND_BUCKET_UNIAI_TREE is not set: no encoder")
-def test_the_real_encoder_takes_the_rows(dipping):
+def test_the_real_encoder_takes_the_rows_and_the_commons_in_one_forward(dipping):
     torch = pytest.importorskip("torch")
     spec = importlib.util.spec_from_file_location("graph_encoder_under_test", os.path.join(UNIAI, "surgery", "graph_encoder.py"))
     ge = importlib.util.module_from_spec(spec)
@@ -173,8 +173,9 @@ def test_the_real_encoder_takes_the_rows(dipping):
     hook._pulse_cycle()
     rows, n = sock._take_own_rows()
     with torch.no_grad():
+        both = enc(outcome_embeddings=[_far(8)], own_rows=rows, n_own_rows=n)
         mine, idle = enc(own_rows=rows, n_own_rows=n), enc()
-    assert mine.shape == (1, 2 + 5, 16) and idle.shape == (1, 1 + 5, 16)
+    assert both.shape == (1, 1 + 2 + 5, 16) and mine.shape == (1, 2 + 5, 16) and idle.shape == (1, 1 + 5, 16)
 
 
 # ---------------------------------------------------------------- the rim
