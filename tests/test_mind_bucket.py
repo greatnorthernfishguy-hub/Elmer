@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import types
+import weakref
 
 import numpy as np
 import pytest
@@ -324,7 +325,49 @@ def test_without_a_body_it_learns_all_the_same(dipping):
     mind.step([_far(1), _far(2)])
     hook._pulse_cycle()
     f = hook.intake_figures()
-    assert (f["learned"], f["dips_without_a_body"], f["dip_failures"]) == (2, 1, 0)
+    assert (f["learned"], f["pulses_rows_waited_for_a_body"], f["dip_failures"]) == (2, 1, 0)
+
+
+def test_the_rows_wait_for_a_body_and_go_to_the_one_that_comes_and_to_the_one_that_replaces_it(dipping):
+    """Review 8, medium 1. No step and no learning is needed for it."""
+    from core.proto_brain_socket import ProtoUniBrainSocket
+    mind, first, _eco, hook = dipping
+    hook._engine._socket_manager = own._Sockets(None)
+    mind.step([_far(1), _far(2)])
+    hook._pulse_cycle(), hook._pulse_cycle()
+    assert hook.intake_figures()["pulses_rows_waited_for_a_body"] == 2
+    hook._engine._socket_manager = own._Sockets(first)
+    hook._pulse_cycle()                                               # a dip that learned nothing
+    assert first._take_own_rows()[1] == 2
+    hook._pulse_cycle()
+    assert first._take_own_rows() is None, "given once"
+    second = ProtoUniBrainSocket()
+    hook._engine._socket_manager = own._Sockets(second)
+    hook._pulse_cycle()
+    assert second._take_own_rows()[1] == 2 and first._take_own_rows() is None
+    alive = weakref.ref(second)
+    del second
+    hook._engine._socket_manager = own._Sockets(None)
+    gc.collect()
+    assert alive() is None, "a body that was shed is not kept by this"
+
+
+def test_a_fill_that_fails_leaves_the_rows_owed(dipping, caplog):
+    mind, sock, _eco, hook = dipping
+    real, sock.rows_to_fill = sock.rows_to_fill, lambda: np.zeros((3, 3))   # an array the core refuses
+    mind.step([_far(1)])
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        hook._pulse_cycle()
+    assert len(_errors(caplog)) == 1 and hook.intake_figures()["learned"] == 1 and sock._take_own_rows() is None
+    sock.rows_to_fill = real
+    hook._pulse_cycle()                                               # nothing new was learned
+    assert sock._take_own_rows()[1] == 1
+
+
+def test_a_body_that_comes_before_elmer_knows_anything_gets_no_news(dipping):
+    _mind, sock, _eco, hook = dipping
+    hook._pulse_cycle()
+    assert sock._take_own_rows() is None and hook.intake_figures()["dip_failures"] == 0
 
 
 def test_a_host_that_gives_no_bucket_gets_no_line_and_no_dip(rig, caplog):

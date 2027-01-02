@@ -21,6 +21,8 @@ stats() / health():
 # ---- Changelog ----
 # [2027-01-02 03:50] DudeMan CC (Claude Opus 5.6, laptop; outside review 8) -- the pulse ends before its host saves; the rows wait for the body; no quiet missing bucket
 #   What: stop_pulse(wait_s): the pulse is asked to end and waited for, nothing is torn down: the host calls it before it saves the mind and the Commons, stop() later.
+#         The rows for the body's encoder are owed from the dip that learned (or the body that came, or was replaced) until they are in that body's array
+#         (_rows_for_the_body): they went out only in the pulse that learned, and a body that was not there then, or a fill that failed, lost them.
 # [2027-01-02 02:50] DudeMan CC (Claude Opus 5.6, laptop; order "the bucket on the mind", final wheel 3c34ec3) -- the novelty is the core's own word
 #   What: novelty = new / learned, both from the dip's own answer. A pulse whose dip taught nothing has none (None: not known, not zero). Why: the growth of the node
 #         count, used before, could not tell once the substrate was full. How: the wheel's dip now says `new`, the learned directions that made a node.
@@ -248,6 +250,7 @@ else:
 import shutil
 import threading
 import time
+import weakref
 from typing import Any, Dict, Optional
 
 import numpy as np
@@ -566,7 +569,9 @@ class ElmerHook(OpenClawAdapter):
         self._say = Say(logger)               # at once, then one line a minute per kind
         self._bucket: Any = None                       # this organ's bucket on the mind, from the host (take_bucket); its one act is dip(core)
         self._bound: Any = None                        # the core whose target was bound
-        self._dip_counts = {"dips_that_learned_nothing": 0, "dip_failures": 0, "pulses_without_a_core": 0, "dips_without_a_body": 0, "dip_ms_sum": 0, "dip_ms_max": 0}
+        self._dip_counts = {"dips_that_learned_nothing": 0, "dip_failures": 0, "pulses_without_a_core": 0, "pulses_rows_waited_for_a_body": 0, "dip_ms_sum": 0, "dip_ms_max": 0}
+        self._rows_owed = False                        # Elmer learned something that the body's encoder has not been given
+        self._rows_body: Any = lambda: None            # the body that was given rows last (a weak reference: the body is not kept by it)
         self._novelty: Optional[float] = None          # of the last pulse's dip: new / learned; None = not known (it taught nothing)
         self._load_seen = False                        # _look_at_the_load() has run
         self._load_left_out: Dict[str, int] = {}       # what the load left out of the saved state, by the core's names
@@ -599,9 +604,11 @@ class ElmerHook(OpenClawAdapter):
             took = self._bucket.dip(core)
             if took["learned"]:
                 self._novelty = round(took["new"] / took["learned"], 4)
-                self._rows_for_the_body(core)
+                self._rows_owed = True
             elif took["rim_whole"] and not took["busy"]:
                 c["dips_that_learned_nothing"] += 1     # the mind did not step meanwhile, or nothing but the rim was met (LAW 8, C8: shown, not hidden)
+            if took["rim_whole"]:
+                self._rows_for_the_body(core)
         except Exception as exc:
             c["dip_failures"] += 1
             self._say(logging.ERROR, "dip", "Elmer's bucket on the mind: a dip, or the rows after it, failed (%s: %s); %d failures so far", type(exc).__name__, exc, c["dip_failures"])
@@ -610,13 +617,18 @@ class ElmerHook(OpenClawAdapter):
         c["dip_ms_max"] = max(c["dip_ms_max"], ms)
 
     def _rows_for_the_body(self, core: Any) -> None:
-        """Elmer's own nodes, written by its own core into the encoder's array, for the body's next cycle."""
+        """Elmer's own nodes, written by its own core into the encoder's array, for the body's next cycle: when they are owed, and to a body that has had none
+        (just attached, or put in the place of another). A fill that raises leaves them owed."""
         manager = getattr(self._engine, "_socket_manager", None)
         sock = manager.get_socket("elmer:proto_unibrain") if manager is not None else None
         if sock is None:
-            self._dip_counts["dips_without_a_body"] += 1     # a state, not a loss: it was learned all the same
+            self._dip_counts["pulses_rows_waited_for_a_body"] += self._rows_owed     # a state, not a loss: they go to the body that comes
             return
-        sock.rows_filled(core.encoder_rows(sock.rows_to_fill()))
+        if self._rows_owed or self._rows_body() is not sock:
+            n = core.encoder_rows(sock.rows_to_fill())
+            if n:                                       # a substrate with nothing of its own yet is no news for the body
+                sock.rows_filled(n)
+            self._rows_owed, self._rows_body = False, weakref.ref(sock)
 
     def intake_figures(self) -> Dict[str, Any]:
         """What Elmer's dips did in all: its own core's counts and this hook's. None of the mind's."""
