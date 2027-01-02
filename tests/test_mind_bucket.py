@@ -268,17 +268,34 @@ def test_the_novelty_is_the_share_of_the_dip_that_was_new_to_elmer(dipping):
     mind.step([_far(1), _far(2), _far(3), _far(5)])
     hook._pulse_cycle()
     assert hook._novelty == 0.25 == hook._mind_status()["novelty_of_the_last_dip"]
+    mind.step([_far(6), _rim_vec(2), None])
     hook._pulse_cycle()
-    assert hook._novelty == 0.25, "a dip that taught nothing says nothing of novelty"
+    assert hook._novelty == 1.0, "only what was learned counts"
+    hook._pulse_cycle()
+    assert hook._novelty is None, "a pulse whose dip taught nothing: not known, not zero"
 
 
-def test_a_full_substrate_cannot_tell_its_novelty_and_says_that(dipping):
+def test_a_full_substrate_still_tells_its_novelty(dipping):
+    """The core says what was new; the growth of the node count (used before) could not, once a new node takes an old one's place."""
     mind, _sock, eco, hook = dipping
-    full = eco._ng._core.get_stats()["max_nodes"]
     eco._ng._core.set_config_value("max_nodes", 24)
     mind.step([_far(1), _far(2), _far(3)])
     hook._pulse_cycle()
-    assert full > 24 and eco._ng.node_count() == 24 and hook.intake_figures()["learned"] == 3 and hook._novelty is None
+    f = hook.intake_figures()
+    assert eco._ng.node_count() == 24 and (f["learned"], f["new"]) == (3, 3) and hook._novelty == 1.0
+    mind.step([_far(3)])
+    hook._pulse_cycle()
+    assert hook._novelty == 0.0, "known: learned, and nothing of it new"
+
+
+def test_a_dip_that_fails_leaves_no_old_novelty_standing(dipping):
+    mind, _sock, _eco, hook = dipping
+    mind.step([_far(1)])
+    hook._pulse_cycle()
+    assert hook._novelty == 1.0
+    hook.take_bucket(types.SimpleNamespace(dip=lambda _c: 1 / 0))
+    hook._pulse_cycle()
+    assert hook._novelty is None
 
 
 # ---------------------------------------------------------------- what is said

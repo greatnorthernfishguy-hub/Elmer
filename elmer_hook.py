@@ -19,13 +19,16 @@ stats() / health():
     and autonomic state.
 
 # ---- Changelog ----
+# [2027-01-02 02:50] DudeMan CC (Claude Opus 5.6, laptop; order "the bucket on the mind", final wheel 3c34ec3) -- the novelty is the core's own word
+#   What: novelty = new / learned, both from the dip's own answer. A pulse whose dip taught nothing has none (None: not known, not zero). Why: the growth of the node
+#         count, used before, could not tell once the substrate was full. How: the wheel's dip now says `new`, the learned directions that made a node.
 # [2027-01-02] DudeMan CC (Claude Opus 5.6, laptop; order "the bucket on the mind", D2 to D6, C3, C6, C8) -- Elmer's bucket dips into the mind
 #   What: (1) take_bucket(bucket): the host gives Elmer its own ng_tract.MindBucket, once. It is all Elmer holds of the mind, and dip(core) is all it can be asked.
 #         (2) _dip_into_the_mind(), one call on the pulse (LAW 8), after its other tasks: what fired in the mind since the last dip goes, in Rust, through Elmer's own
 #             Cricket rim into Elmer's ONE existing substrate. A rim that is not whole: no dip. The counts are the core's own (intake_figures()); the host says at
 #             ERROR what went wrong in them; here only what a count cannot say is said: no core to dip with, a dip that raised.
 #         (3) When a dip taught it something, the core writes its own nodes into the encoder's array (NGLiteCore.encoder_rows) and the body gets it.
-#         (4) Elmer's novelty is the share of its last dip's directions that were new to it (_novelty_of_the_dip). _bucket_commons_substrate(), which read
+#         (4) Elmer's novelty is the share of its last dip's directions that were new to it. _bucket_commons_substrate(), which read
 #             metrics:neurograph:* out of the Commons, is REMOVED with its surprise formula: nobody deposits those on the laptop, and the mind's state is in the mind.
 #         (5) _look_at_the_load(), once: a saved state that was refused is one ERROR naming the file, and Elmer learns nothing in this run; one that the core loaded
 #             with something left out is one ERROR with the counts, and a copy of the file is kept before the first save.
@@ -278,7 +281,7 @@ def _elmer_health_surprise(m: dict) -> float:
 # What the core says it changed or left out of a saved state it loaded (NGLiteCore.get_stats()).
 _LEFT_OUT = ("nodes_left_out", "links_left_out", "prototypes_dropped", "rim_vectors_kept", "rim_nodes_restored", "rim_nodes_from_state")
 # What the dip calls on the core.
-_CORE_METHODS = ("bind_target", "encoder_rows", "intake_figures", "counts", "rim", "get_stats")
+_CORE_METHODS = ("bind_target", "encoder_rows", "intake_figures", "rim", "get_stats")
 # What a direction is learned as leading to: the name this hook's River intake has always given a vector that brings none.
 _TARGET = "river:event"
 _STOP_WAIT_S = 20.0                         # how long stop() waits for this hook's own threads to end
@@ -562,7 +565,7 @@ class ElmerHook(OpenClawAdapter):
         self._bucket: Any = None                       # this organ's bucket on the mind, from the host (take_bucket); its one act is dip(core)
         self._bound: Any = None                        # the core whose target was bound
         self._dip_counts = {"dips_that_learned_nothing": 0, "dip_failures": 0, "pulses_without_a_core": 0, "dips_without_a_body": 0, "dip_ms_sum": 0, "dip_ms_max": 0}
-        self._novelty: Optional[float] = None          # of the last dip that taught something; None = not known
+        self._novelty: Optional[float] = None          # of the last pulse's dip: new / learned; None = not known (it taught nothing)
         self._load_seen = False                        # _look_at_the_load() has run
         self._load_left_out: Dict[str, int] = {}       # what the load left out of the saved state, by the core's names
         self._copy_owed = False                        # the file is copied before the first save
@@ -586,14 +589,14 @@ class ElmerHook(OpenClawAdapter):
             c["pulses_without_a_core"] += 1
             return
         t0 = time.monotonic()
+        self._novelty = None
         try:
             if core is not self._bound:
                 core.bind_target(_TARGET)
                 self._bound = core
-            before = core.counts()[0]
             took = self._bucket.dip(core)
             if took["learned"]:
-                self._novelty = self._novelty_of_the_dip(core, before, took["learned"])
+                self._novelty = round(took["new"] / took["learned"], 4)
                 self._rows_for_the_body(core)
             elif took["rim_whole"] and not took["busy"]:
                 c["dips_that_learned_nothing"] += 1     # the mind did not step meanwhile, or nothing but the rim was met (LAW 8, C8: shown, not hidden)
@@ -603,15 +606,6 @@ class ElmerHook(OpenClawAdapter):
         ms = int((time.monotonic() - t0) * 1000)
         c["dip_ms_sum"] += ms
         c["dip_ms_max"] = max(c["dip_ms_max"], ms)
-
-    @staticmethod
-    def _novelty_of_the_dip(core: Any, before: int, learned: int) -> Optional[float]:
-        """The share of the dip's directions that made a node Elmer did not have. None = it cannot be told: the core says how many nodes it holds, not how many
-        it made, and once it is full (max_nodes) a new one takes the place of an old one."""
-        now = core.counts()[0]
-        if now >= core.get_stats()["max_nodes"]:
-            return None
-        return round(min(1.0, max(0, now - before) / learned), 4)
 
     def _rows_for_the_body(self, core: Any) -> None:
         """Elmer's own nodes, written by its own core into the encoder's array, for the body's next cycle."""
@@ -1096,6 +1090,6 @@ class ElmerHook(OpenClawAdapter):
             },
             "autonomic_state": self._arousal(),
             "coherence_status": health_signal.coherence_status,
-            "novelty_of_the_last_dip": self._novelty,       # None = not known (_novelty_of_the_dip)
+            "novelty_of_the_last_dip": self._novelty,       # None = not known
             "ecosystem": self.stats(),
         }
