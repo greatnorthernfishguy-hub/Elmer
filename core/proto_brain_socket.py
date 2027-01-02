@@ -12,6 +12,7 @@ reference. This one is alive and learning.
 # [2027-01-02 03:55] DudeMan CC (Claude Opus 5.6, laptop; outside review 8, high 2) -- a reader of the rows gets its own copy
 #   What: _take_own_rows() copies the 65 x 8 numbers (2 kB) under the lock; the third array and its exchange are gone. Why: a text turn (SocketManager.route) and the
 #         background drain both call process(): the second reader gave the first one's array back to the writer. How: what a reader holds nobody else has.
+#         Also (low): two counters that nothing read and the encoder's topology_delta, always None since 2026-10-11, are gone; rows_waiting() for the status.
 # [2027-01-02] DudeMan CC (Claude Opus 5.6, laptop; order "the bucket on the mind", D5, D6) -- the encoder reads Elmer's own substrate too
 #   What: rows_to_fill() / rows_filled(n): when a dip of Elmer's bucket taught it something, Elmer's own core writes its own nodes into an array made once
 #         (NGLiteCore.encoder_rows, called by elmer_hook), and the next cycle gives the encoder that array beside what the Commons brought, in ONE
@@ -325,8 +326,6 @@ class ProtoUniBrainSocket(ElmerSocket):
         self._adapter_kick_count = 0
         self._adapter_sat_frac = 0.0
         self._river_since = 0.0          # Commons recency watermark (newest deposit already read)
-        self._river_reads = 0            # cycles that delivered River entries
-        self._river_entries = 0          # entries delivered in total
         self._rows_lock = threading.Lock()   # the pulse's thread fills; a text turn and the brain drain's thread take
         self._rows_fill, self._rows_ready = (np.zeros((_OWN_ROWS, 8), dtype=np.float32) for _ in range(2))
         self._rows_count = 0             # nodes in the filled one
@@ -562,10 +561,8 @@ class ProtoUniBrainSocket(ElmerSocket):
             with _body_ctx:
                 # Forward pass — get raw hidden state, NOT decoder output
                 with _torch.no_grad(), _capture_ctx:
-                    _topo = latest_delta.get("topology") if isinstance(latest_delta, dict) else None
                     _outcomes = latest_delta.get("outcomes") if isinstance(latest_delta, dict) else None
                     inputs_embeds = self._brain.encoder(
-                        topology_delta=_topo,
                         outcome_embeddings=_outcomes,
                         autonomic_state=autonomic,
                         **({} if _own is None else {"own_rows": _own[0], "n_own_rows": _own[1]}),
@@ -1067,6 +1064,11 @@ class ProtoUniBrainSocket(ElmerSocket):
             self._rows_fill, self._rows_ready = self._rows_ready, self._rows_fill
             self._rows_count, self._rows_new = n, True
 
+    def rows_waiting(self) -> int:
+        """How many of Elmer's own nodes are written and not taken by the encoder yet (0: none, or taken)."""
+        with self._rows_lock:
+            return self._rows_count if self._rows_new else 0
+
     def _take_own_rows(self):
         """(a copy of its own for the caller, nodes) as last written, to ONE of the readers; None when nothing was written since."""
         with self._rows_lock:
@@ -1115,8 +1117,6 @@ class ProtoUniBrainSocket(ElmerSocket):
             self._river_since = newest
             if not embeddings:
                 return None
-            self._river_reads += 1
-            self._river_entries += len(embeddings)
             return {"topology": None, "outcomes": embeddings}
 
         except Exception as exc:

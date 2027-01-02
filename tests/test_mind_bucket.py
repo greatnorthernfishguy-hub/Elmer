@@ -337,7 +337,10 @@ def test_the_rows_wait_for_a_body_and_go_to_the_one_that_comes_and_to_the_one_th
     hook._pulse_cycle(), hook._pulse_cycle()
     assert hook.intake_figures()["pulses_rows_waited_for_a_body"] == 2
     hook._engine._socket_manager = own._Sockets(first)
+    assert hook._mind_status()["rows_owed_to_the_body"] is True and hook._mind_status()["rows_waiting_for_the_encoder"] == 0
     hook._pulse_cycle()                                               # a dip that learned nothing
+    st = hook._mind_status()
+    assert (st["rows_owed_to_the_body"], st["rows_waiting_for_the_encoder"]) == (False, 2) and "socket_status_error" not in st
     assert first._take_own_rows()[1] == 2
     hook._pulse_cycle()
     assert first._take_own_rows() is None, "given once"

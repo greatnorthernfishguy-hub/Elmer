@@ -759,6 +759,7 @@ class ElmerHook(OpenClawAdapter):
             "events_not_taken_in": self._river_events_failed,
             "events_without_a_substrate": self._river_events_no_substrate,
             "pulse_errors": self._pulse_errors,
+            "rows_owed_to_the_body": self._rows_owed,
             "has_a_bucket": self._bucket is not None,
             "why_no_bucket": self._no_bucket,
             "novelty_of_the_last_dip": self._novelty,
@@ -772,7 +773,7 @@ class ElmerHook(OpenClawAdapter):
             manager = getattr(self._engine, "_socket_manager", None)
             sock = manager.get_socket("elmer:proto_unibrain") if manager is not None else None
             if sock is not None:
-                out.update(sock.encoder_status())
+                out["rows_waiting_for_the_encoder"] = sock.rows_waiting()
         except Exception as exc:
             out["socket_status_error"] = type(exc).__name__
         return out

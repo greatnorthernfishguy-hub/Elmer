@@ -89,7 +89,6 @@ def test_new_deposits_reach_encoder_oldest_first_and_watermark_advances(river):
     medium.add("cc:experience:c", 300.0, {"text": "third"}, None)
     d = sock._read_river_delta()
     assert len(d["outcomes"]) == 1 and embedded[-1] == "third"
-    assert (sock._river_reads, sock._river_entries) == (2, 3)
 
 
 def test_textless_deposit_uses_its_embedding_and_experience_halves_are_joined(river):

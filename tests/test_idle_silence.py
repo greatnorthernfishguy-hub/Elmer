@@ -50,7 +50,7 @@ class _Brain:
 
         self.rows = []
 
-        def encoder(topology_delta=None, outcome_embeddings=None, autonomic_state=None, own_rows=None, n_own_rows=0):
+        def encoder(outcome_embeddings=None, autonomic_state=None, own_rows=None, n_own_rows=0):
             self.seen.append(0 if outcome_embeddings is None else len(outcome_embeddings))
             self.rows.append(None if own_rows is None else (own_rows[1:1 + n_own_rows, 4].tolist()))
             return torch.zeros(1, 3, 8)
