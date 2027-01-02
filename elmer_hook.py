@@ -19,6 +19,8 @@ stats() / health():
     and autonomic state.
 
 # ---- Changelog ----
+# [2027-01-02 03:50] DudeMan CC (Claude Opus 5.6, laptop; outside review 8) -- the pulse ends before its host saves; the rows wait for the body; no quiet missing bucket
+#   What: stop_pulse(wait_s): the pulse is asked to end and waited for, nothing is torn down: the host calls it before it saves the mind and the Commons, stop() later.
 # [2027-01-02 02:50] DudeMan CC (Claude Opus 5.6, laptop; order "the bucket on the mind", final wheel 3c34ec3) -- the novelty is the core's own word
 #   What: novelty = new / learned, both from the dip's own answer. A pulse whose dip taught nothing has none (None: not known, not zero). Why: the growth of the node
 #         count, used before, could not tell once the substrate was full. How: the wheel's dip now says `new`, the learned directions that made a node.
@@ -888,6 +890,16 @@ class ElmerHook(OpenClawAdapter):
         self._started = True
         logger.info("ElmerHook started (eager — brainstem always on)")
         return result
+
+    def stop_pulse(self, wait_s: float) -> bool:
+        """End this hook's pulse, and wait `wait_s` seconds at most for it. True = it has ended: no dip and no deposit comes from it any more. What its last cycle
+        learned it has saved itself. Nothing else is touched; stop() is the later step."""
+        self._shutdown_event.set()
+        t = getattr(self, "_pulse_thread", None)
+        if t is not None and t is not threading.current_thread():
+            t.join(max(0.0, wait_s))
+            return not t.is_alive()
+        return True
 
     def stop(self, tear_down: bool = True) -> bool:
         """End this hook's threads, save what Elmer learned, then stop the engine. True = everything ended and is on disk.

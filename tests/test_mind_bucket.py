@@ -384,3 +384,32 @@ def test_dips_beside_a_mind_that_steps_meet_every_node_and_the_stop_saves_what_t
     assert hook.stop() is True and not hook._pulse_thread.is_alive()
     f = hook.intake_figures()
     assert f["learned"] == 40 == own._on_disk(tmp_path)[0] and f["dips"] > 2 and f["dip_failures"] == 0
+
+
+def test_the_pulse_ends_before_the_host_saves_and_the_stop_comes_later(dipping, tmp_path):
+    """Review 8, high 1: once stop_pulse() has answered True, the mind can step on and no dip comes."""
+    mind, _sock, eco, hook = dipping
+    hook._resting_interval = 0.01
+    hook._pulse_thread = threading.Thread(target=hook._pulse_loop, daemon=True)
+    hook._pulse_thread.start()
+    mind.step([_far(1)])
+    until = time.monotonic() + 30
+    while hook.intake_figures().get("learned", 0) < 1 and time.monotonic() < until:
+        time.sleep(0.005)
+    assert hook.stop_pulse(10.0) is True
+    dips = hook.intake_figures()["dips"]
+    mind.step([_far(2)])
+    time.sleep(0.1)
+    assert hook.intake_figures()["dips"] == dips and own._on_disk(tmp_path)[0] == 1 and hook._started, "saved by its own last cycle; nothing torn down"
+    hook._engine = own._engine(eco)
+    assert hook.stop() is True and hook._engine.did == ["switcher", "unload"]
+
+
+def test_a_pulse_that_hangs_is_not_said_to_have_ended(rig):
+    _sock, _eco, hook = rig
+    go = threading.Event()
+    hook._pulse_thread = threading.Thread(target=lambda: go.wait(30), daemon=True)
+    hook._pulse_thread.start()
+    t0 = time.monotonic()
+    assert hook.stop_pulse(0.2) is False and time.monotonic() - t0 < 2.0
+    go.set()
