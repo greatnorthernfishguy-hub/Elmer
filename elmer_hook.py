@@ -222,6 +222,7 @@ else:
     except Exception:
         pass  # Never prevent module startup
 
+import shutil
 import threading
 import time
 from typing import Any, Dict, Optional
@@ -229,8 +230,9 @@ from typing import Any, Dict, Optional
 import numpy as np
 
 from core.config import ElmerConfig, load_config
-from core.mind_conduit import EntryFault, MindConduitReader, Say, fired_vectors
+from core.say import Say
 import ng_autonomic
+from ng_lite import NGLite
 from core.substrate_signal import COHERENCE_HEALTHY, SubstrateSignal
 from openclaw_adapter import OpenClawAdapter
 from pipelines.health import HealthPipeline
@@ -255,38 +257,11 @@ def _elmer_health_surprise(m: dict) -> float:
     return max(0.0, (COHERENCE_HEALTHY - coherence) / COHERENCE_HEALTHY)
 
 
-# The Cricket rim of Elmer's substrate instance: data/constitutional_embeddings.json holds 22 entries in four
-# categories (choice_clause, duck_ethics, person_protection, substrate_self_preservation). The mind's conduit vectors
-# are deposited only when every one of them is a frozen node there (Executive addenda 3, 13 and 15).
-_RIM_ENTRIES_REQUIRED = 22
-
-# The TARGET share of one pulse's interval for the conduit, looked at between entries (an entry that was begun is finished, a
-# slow disk can take longer). At half, a backlog is worked off for a third of the time. Measured 2026-12-30: 3.1 ms a
-# vector while the mind's distinct patterns fit in the substrate's 1,000 nodes, 10 ms when they do not: 6.7 and 2.1 times
-# the live mind's rate of about 1,000 vectors a minute.
-_CONDUIT_PULSE_SHARE = 0.5
-_ENTRY_TOPOLOGY = 2                         # the wheel's ENTRY_TOPOLOGY
+# What the core says it changed or left out of a saved state it loaded (NGLiteCore.get_stats()).
+_LEFT_OUT = ("nodes_left_out", "links_left_out", "prototypes_dropped", "rim_vectors_kept", "rim_nodes_restored", "rim_nodes_from_state")
+# What the intake calls on the core.
+_CORE_METHODS = ("bind_target", "take_in", "rim", "get_stats", "take_in_fields", "take_in_figures")
 _STOP_WAIT_S = 20.0                         # how long stop() waits for this hook's own threads to end
-
-_CONDUIT_COUNTS = {
-    "passes": 0, "pass_ms_sum": 0, "pass_ms_max": 0,
-    "passes_ended_by_their_time": 0,        # the rest of the backlog stayed in the file for the next pulse
-    "passes_cut_by_the_stop": 0, "passes_without_a_body": 0, "pass_failures": 0,
-    "passes_refused": 0,                    # the rim was not whole or there was no substrate: nothing taken, nothing moved (ERROR)
-    "passes_stalled": 0,                    # this reader could not read an entry, or the intake failed as a whole: nothing moved (ERROR)
-    "entries_refused_by_the_intake": 0,     # the intake refused some or all of an entry's checked vectors: passed (ERROR)
-    "vectors_refused_by_the_intake": 0,     # so many vectors of those entries
-    "entries_not_unpackable": 0,            # passed (ERROR)
-    "body_offers_failed": 0,                # the encoder did not get the newest entry (ERROR)
-    "fired_nodes": 0, "vectors_missing": 0, "vectors_unusable": 0, "vectors_beyond_the_ids": 0,
-    "entries_of_the_older_shape": 0,
-}
-_NOT_DEPOSITABLE = {
-    "vectors_missing": "fired nodes came without a vector (the mind held none)",
-    "vectors_unusable": "vectors failed the check before the intake (length, finite numbers, not all zero) and were passed",
-    "vectors_beyond_the_ids": "vectors belong to no fired node the entry names and were not deposited",
-    "entries_of_the_older_shape": "entries of the older shape (ids without vectors)",
-}
 
 
 class ElmerHook(OpenClawAdapter):
@@ -376,6 +351,7 @@ class ElmerHook(OpenClawAdapter):
             # Fan-out context: start engine immediately, skip brains
             try:
                 self._engine.start(skip_brains=True)
+                self._look_at_the_load()
                 self._started = True
                 logger.info("Elmer: engine started (fan-out context — no brains, KISS active)")
             except Exception as exc:
@@ -524,17 +500,13 @@ class ElmerHook(OpenClawAdapter):
         self._bucket_commons_substrate()
         # Deposit Elmer's substrate health to Commons for THC/Immunis (#329).
         self._deposit_health_to_commons()
-        # The mind's own conduit, after them: a backlog can then never keep the pulse from its other tasks. The ONE call site;
-        # it lives on this pulse (LAW 8), not under a text turn.
-        self._take_in_conduit()
-        # What Elmer learned goes to disk: a task of its own, outside the conduit's share of the time, whatever it was learned from.
+        # What Elmer learned goes to disk, whatever it was learned from.
         self._save_own_substrate()
         self._owed()
 
     def _owed(self, now: bool = False) -> None:
-        """What the quiet minutes held back, of this hook's lines and of its reader's."""
-        for say in (self._say, self._conduit._say):
-            say.owed(now)
+        """What the quiet minutes held back of this hook's lines."""
+        self._say.owed(now)
 
     def _bucket_commons_substrate(self) -> None:
         """Bucket NG substrate metrics from the Commons → _commons_substrate_novelty EWMA.
@@ -613,7 +585,7 @@ class ElmerHook(OpenClawAdapter):
         return None
 
     def _init_intake_state(self) -> None:
-        """The River intake's counts, the conduit's one reader, and what is known of the substrate's last save."""
+        """The River intake's counts, and what is known of the substrate's load and last save."""
         self._river_events_seen = 0           # events handed to _on_river_events
         self._river_events_deposited = 0      # of those, deposited into Elmer's substrate
         self._river_events_constitutional = 0 # of those, that landed on a rim node (nothing learned; not a deposit)
@@ -622,234 +594,109 @@ class ElmerHook(OpenClawAdapter):
         self._river_events_no_substrate = 0   # of those, because there was no substrate to take them in
         self._pulse_errors = 0                # pulse cycles that raised (ERROR)
         self._say = Say(logger)               # at once, then one line a minute per kind
-        self._conduit = MindConduitReader()   # the one reader of the mind's conduit (this pulse's thread only)
-        self._conduit_counts = dict(_CONDUIT_COUNTS)
-        self._stall: Optional[Dict[str, Any]] = None   # the entry this reader cannot get past: place, its vectors, since when
-        self._heard = 0                       # how far the body heard while nothing could be taken in
-        self._saved_outcomes: Optional[int] = None     # the outcome count in the saved file, as last read from it
-        self._saved_at: Optional[float] = None         # when a save was last verified in this process
+        self._load_seen = False                        # _look_at_the_load() has run
+        self._load_left_out: Dict[str, int] = {}       # what the load left out of the saved state, by the core's names
+        self._copy_owed = False                        # the file is copied before the first save
+        self._state_file: Optional[str] = None
+        self._file_seen: Any = None                    # the saved file as this process loaded or wrote it last (_file_mark)
+        self._core_said: Optional[str] = None          # why there is no core to hear with: said once
+        self._saved_outcomes: Optional[int] = None     # the outcome count of the saved file: the loaded one's, then the last save's
+        self._saved_at: Optional[float] = None         # when this process last saved
         self._save_counts = {"substrate_saves": 0, "substrate_save_failures": 0, "substrate_save_ms_last": 0.0, "substrate_save_ms_max": 0.0}
 
-    def _take_in_conduit(self) -> None:
-        """Take in what the mind did: each entry's fired-node vectors, raw, in firing order, through _on_river_events()."""
-        if not self._started:
-            return                                      # the engine is still starting, or was stopped: the file keeps it all
-        interval = self._conversation_interval if self._in_conversation else self._resting_interval
-        t0 = time.monotonic()
-        until = t0 + _CONDUIT_PULSE_SHARE * interval
-        c, reader, newest = self._conduit_counts, self._conduit, None
+    def _look_at_the_load(self) -> None:
+        """Once, when the engine is up and before anything is learned: what became of the saved substrate. Never raises.
+
+        Refused, or no instance at all: the vendored NGEcosystem holds no NG-Lite then (_ng None) and its save writes nothing, so the file stays as it
+        is for this whole run. Left something out (the Rust core does that with a damaged node and goes on): the counts, and a copy of the file is
+        kept before the first save writes over it."""
+        self._load_seen = True
+        eco = getattr(self._engine, "_ecosystem", None)
         try:
-            if not reader.begin():
+            self._state_file = NGLite.state_paths(str(eco._state_path))[0]
+            if getattr(eco, "_ng", None) is None:
+                logger.error("Elmer: its substrate could not be made or its saved state %s was refused (ng_ecosystem's own line says why): Elmer learns "
+                             "NOTHING in this run, and nothing is written over that file", self._state_file)
                 return
-            broken = self._rim_problem()                # no substrate at all is one such problem
-            if broken is not None:
-                newest = self._only_hear(until, broken)
-                return
-            if self._stall is not None and self._stall["place"] == "the rim":
-                self._stall = None
-            self._heard = 0
-            for frame in reader.frames():
-                if self._shutdown_event.is_set():
-                    c["passes_cut_by_the_stop"] += 1
-                    break
-                if not self._take_in_frame(frame):
-                    break
-                self._stall = None
-                if getattr(frame.entry, "entry_type", None) == _ENTRY_TOPOLOGY:
-                    newest = frame.entry
-                if time.monotonic() >= until and not frame.tail:      # after a tail nothing follows: finish() is tried now, not never
-                    c["passes_ended_by_their_time"] += 1
-                    break
-            else:
-                reader.finish()
+            self._saved_outcomes = int(eco._ng.get_stats()["total_outcomes"])
+            self._file_seen = self._file_mark()
+            core = self._core_of_the_substrate(say=False)
+            stats = core.get_stats() if core is not None else {}
+            self._load_left_out = {k: stats[k] for k in _LEFT_OUT if stats.get(k)}
+            if self._load_left_out:
+                self._copy_owed = os.path.exists(self._state_file)
+                logger.error("Elmer: the saved substrate %s was loaded, but not as it was saved: %s. A copy of the file is kept before the first save",
+                             self._state_file, ", ".join("%s %s" % kv for kv in self._load_left_out.items()))
         except Exception as exc:
-            c["pass_failures"] += 1
-            self._say(logging.ERROR, "pass", "Mind conduit: a pass failed (%s: %s); the place it had reached stands; %d failures so far",
-                      type(exc).__name__, exc, c["pass_failures"])
-        finally:
-            reader.close()
-            if newest is not None:
-                self._offer_to_the_body(newest)
-            ms = int((time.monotonic() - t0) * 1000)
-            c["passes"] += 1
-            c["pass_ms_sum"] += ms
-            c["pass_ms_max"] = max(c["pass_ms_max"], ms)
+            logger.error("Elmer: what became of its saved substrate could not be told (%s: %s)", type(exc).__name__, exc)
 
-    def _take_in_frame(self, frame: Any) -> bool:
-        """One stretch of the file. True = taken in, or passed because the fault is its own. False = stop; the place stands."""
-        c, reader = self._conduit_counts, self._conduit
-        if frame.entry is None and frame.what in reader.PASSED:
-            return reader.ack(frame)                    # damage: counted and said there
-        if frame.entry is None:
-            return self._refused_by_the_intake(frame, None, frame.what)
-        if getattr(frame.entry, "entry_type", None) != _ENTRY_TOPOLOGY:
-            reader.counts["entries_of_another_type"] += 1
-            self._say(logging.WARNING, "other_type", "Mind conduit: an entry of another type at %d was passed; %d so far",
-                      frame.start, reader.counts["entries_of_another_type"], at=frame.start)
-            return reader.ack(frame)
-        if self._stall is not None and self._stall["place"] == (frame.start, frame.entry.timestamp) and self._stall["left"] is not None:
-            events = self._stall["left"]                # all of it again, but not unpacked and counted again
-        else:
-            try:
-                events = self._vectors_of(frame)
-            except EntryFault as exc:
-                c["entries_not_unpackable"] += 1
-                self._say(logging.ERROR, "unpack", "Mind conduit: the entry at %d is whole but cannot be unpacked (%s): passed; %d so "
-                          "far", frame.start, exc, c["entries_not_unpackable"], at=frame.start)
-                return reader.ack(frame)
-            except Exception as exc:
-                return self._refused_by_the_intake(frame, None, "this reader cannot read it (%s: %s)" % (type(exc).__name__, exc))
-        if not reader.hold(frame):
-            return False
-        none_before = self._river_events_no_substrate
+    def _core_of_the_substrate(self, say: bool = True) -> Any:
+        """The Rust core of Elmer's ONE substrate instance, or None: the one place that reads it. Used by the intake, and by its look at the load.
+
+        The clean form is a pass-through for these calls in ng_lite.py, at its canonical source in NeuroGraph (vendored: not patched here)."""
+        core = getattr(getattr(getattr(self._engine, "_ecosystem", None), "_ng", None), "_core", None)
+        missing = [m for m in _CORE_METHODS if not callable(getattr(core, m, None))]
+        if core is not None and not missing:
+            return core
+        why = ("Elmer's substrate is not on the Rust core (NG_LITE_RUST_CORE), or there is none" if core is None
+               else "the core of Elmer's substrate has no %s (another ng_tract, or ng_lite.py changed)" % ", ".join(missing))
+        if say and why != self._core_said:
+            self._core_said = why
+            logger.error("Elmer hears NOTHING of what the mind does: %s", why)
+        return None
+
+    def _file_mark(self) -> Any:
+        """Which file, how long, written when: enough to see that somebody else wrote it. None = there is none."""
         try:
-            left = self._on_river_events(events)
-        except Exception as exc:
-            return self._refused_by_the_intake(frame, events, "the intake failed as a whole (%s: %s)" % (type(exc).__name__, exc))
-        if self._river_events_no_substrate > none_before:       # not a refusal: nobody was there to refuse
-            return self._refused_by_the_intake(frame, events, "there was no substrate to take it in")
-        if left:                                        # the architect's ruling of 2026-12-30: counted, said, passed
-            c["entries_refused_by_the_intake"] += 1
-            c["vectors_refused_by_the_intake"] += len(left)
-            self._say(logging.ERROR, "refused", "Mind conduit: the entry at %d: the intake refuses %d of its %d checked vectors: passed; %d entries, %d "
-                      "vectors so far", frame.start, len(left), len(events), c["entries_refused_by_the_intake"], c["vectors_refused_by_the_intake"], at=frame.start)
-        return reader.ack(frame)
-
-    def _refused_by_the_intake(self, frame: Any, left: Optional[list], why: str) -> bool:
-        """This reader's own failure, not the entry's and not a refusal of single vectors (those are passed, see _take_in_frame): it cannot
-        read the entry (left None), the intake failed as a whole, or there was no substrate (left = all its vectors). Nothing is passed and
-        nothing moves; Elmer stays deaf and says since when; the whole entry is offered again at the next pulse.
-        """
-        age = self._stalled((frame.start, getattr(frame.entry, "timestamp", None)), left)
-        self._conduit_counts["passes_stalled"] += 1
-        self._say(logging.ERROR, "stall", "Mind conduit: the entry at %d: %s; nothing is taken in from here on, for %.0f s now",
-                  frame.start, why, age, at=frame.start)
-        return False
-
-    def _stalled(self, place: Any, left: Optional[list] = None) -> float:
-        """Nothing is taken in, at this place: since when, in seconds."""
-        since = self._stall["since"] if self._stall is not None and self._stall["place"] == place else time.monotonic()
-        self._stall = {"place": place, "left": left, "since": since}
-        return time.monotonic() - since
-
-    def _vectors_of(self, frame: Any) -> list:
-        """The entry's vectors as River events, in firing order: no target, no label, no success: the entry carries none."""
-        c = self._conduit_counts
-        before = dict(c)
-        ng = getattr(getattr(self._engine, "_ecosystem", None), "_ng", None)
-        try:
-            vectors = fired_vectors(frame.entry, getattr(ng, "_embedding_dim", None), c)
-        except Exception:
-            c.update(before)                            # an entry that is offered again is not counted twice
-            raise
-        for key, text in _NOT_DEPOSITABLE.items():
-            if c[key] > before[key]:
-                self._say(logging.ERROR if key == "vectors_unusable" else logging.WARNING, key, "Mind conduit: %d %s on the entry at %d; "
-                          "%d so far", c[key] - before[key], text, frame.start, c[key], at=frame.start)
-        return [{"embedding": v} for v in vectors]
-
-    def _only_hear(self, until: float, broken: str) -> Any:
-        """Nothing can be taken in: nothing is deposited and the place stands. The body still hears the newest entry (returned):
-        the rim bounds what is taken out as intent, never what is perceived."""
-        self._conduit_counts["passes_refused"] += 1
-        self._say(logging.ERROR, "rim", "Mind conduit: NOTHING is taken in: the Cricket rim is not whole: %s. It stays in the file (%d "
-                  "passes so far, for %.0f s now)", broken, self._conduit_counts["passes_refused"], self._stalled("the rim"))
-        newest = None
-        for frame in self._conduit.frames(max(self._heard, self._conduit.position)):
-            if getattr(frame.entry, "entry_type", None) == _ENTRY_TOPOLOGY:
-                newest = frame.entry
-            self._heard = frame.end
-            if self._shutdown_event.is_set() or time.monotonic() >= until:
-                break
-        return newest
-
-    def _offer_to_the_body(self, entry: Any) -> None:
-        """Hand the newest entry to the proto socket for its encoder, if a body is there."""
-        c = self._conduit_counts
-        try:
-            manager = getattr(self._engine, "_socket_manager", None)
-            sock = manager.get_socket("elmer:proto_unibrain") if manager is not None else None
-            if sock is None:
-                c["passes_without_a_body"] += 1         # a state, not a loss: the vectors were taken in all the same
-                return
-            sock.offer_entry(entry)
-        except Exception as exc:
-            c["body_offers_failed"] += 1
-            self._say(logging.ERROR, "offer", "Mind conduit: the newest entry could not be given to the body's encoder (%s: %s); %d so far",
-                      type(exc).__name__, exc, c["body_offers_failed"])
-
-    def _rim_problem(self) -> Optional[str]:
-        """None when every entry of the rim file is in Elmer's ONE substrate instance as a frozen node, else what is wrong.
-
-        Identity, not number: each entry's own key (the vendored seeding's: _normalize, then _hash_embedding) must have a
-        node flagged constitutional. Read under the ecosystem's own operation lock.
-        """
-        try:
-            entries = self._engine._load_constitutional_embeddings()
-            if len(entries) != _RIM_ENTRIES_REQUIRED:
-                return "the rim file gives %d entries, not %d" % (len(entries), _RIM_ENTRIES_REQUIRED)
-            eco = self._engine._ecosystem
-            with eco._ops_lock:
-                ng = eco._ng
-                frozen = {n.embedding_hash for n in ng.list_nodes(with_embedding=False) if n.constitutional}
-                missing = [e for e in entries if e.get("embedding") is None
-                           or ng._hash_embedding(ng._normalize(np.array(e["embedding"], dtype=np.float32))) not in frozen]
-            if missing:
-                return "%d of its %d entries are not seeded as frozen nodes (the first: category %s)" % (
-                    len(missing), len(entries), missing[0].get("category"))
+            st = os.stat(self._state_file)
+        except FileNotFoundError:
             return None
-        except Exception as exc:
-            return "it could not be inspected (%s: %s)" % (type(exc).__name__, exc)
-
-    def _outcomes_on_disk(self, eco: Any) -> int:
-        """The outcome count inside the file NGEcosystem.save() writes and load() read; 0 = there is no file."""
-        import msgpack
-        path = eco._ng.state_paths(str(eco._state_path))[0]
-        if not os.path.exists(path):
-            return 0
-        with open(path, "rb") as f:
-            return int(msgpack.unpackb(f.read(), raw=False, strict_map_key=False)["counters"]["total_outcomes"])
+        return st.st_ino, st.st_size, st.st_mtime_ns
 
     def _save_own_substrate(self) -> bool:
         """Save Elmer's own substrate when it learned something since the last save, from any source. True = what it had learned
         when this began is on disk.
 
-        The existing NGEcosystem.save(), nothing else. It returns nothing and only logs a failure, so what is on disk is read
-        off the saved file itself: its own outcome count, before the first save (what was loaded) and after each one.
-        """
+        The existing NGLite.save(), called as NGEcosystem.save() calls it but so that its error is seen here. Nothing is read back: the outcome count
+        was taken once after the load and is taken again before each save."""
         eco = getattr(self._engine, "_ecosystem", None) if self._started else None
         if eco is None or getattr(eco, "_ng", None) is None:
             return False
+        if not self._load_seen:
+            self._look_at_the_load()
         c = self._save_counts
         try:
             learned = int(eco._ng.get_stats()["total_outcomes"])
-            if self._saved_outcomes is None:
-                self._saved_outcomes = self._outcomes_on_disk(eco)
             if learned == self._saved_outcomes:
                 return True
-            if learned < self._saved_outcomes:
-                raise RuntimeError("the file holds %d outcomes, this substrate only %d: not written over" % (self._saved_outcomes, learned))
+            if self._saved_outcomes is None or learned < self._saved_outcomes:
+                raise RuntimeError("the file holds %s outcomes, this substrate %d: not written over" % (self._saved_outcomes, learned))
+            if self._file_mark() != self._file_seen:
+                raise RuntimeError("the file is not the one this process loaded or wrote last: not written over")
+            if self._copy_owed:
+                copy = "%s.as-loaded-%s" % (self._state_file, time.strftime("%Y%m%d-%H%M%S"))
+                shutil.copy2(self._state_file, copy)
+                self._copy_owed = False
+                logger.error("Elmer: the saved substrate as it was before this run is kept as %s", copy)
             t0 = time.monotonic()
-            eco.save()
+            with eco._ops_lock:
+                eco._ng.save(str(eco._state_path))
             ms = round((time.monotonic() - t0) * 1000.0, 1)
-            self._saved_outcomes = self._outcomes_on_disk(eco)
-            if self._saved_outcomes < learned:
-                raise OSError("the file holds %d outcomes, not %d (the ecosystem's own log says why)" % (self._saved_outcomes, learned))
-            self._saved_at = time.time()
+            self._saved_outcomes, self._file_seen, self._saved_at = learned, self._file_mark(), time.time()
             c["substrate_saves"] += 1
             c["substrate_save_ms_last"], c["substrate_save_ms_max"] = ms, max(c["substrate_save_ms_max"], ms)
             return True
         except Exception as exc:
             c["substrate_save_failures"] += 1
-            self._say(logging.ERROR, "save", "Elmer's substrate was NOT saved (%s: %s); the next pulse tries again; the last verified save: "
-                      "%s; %d failures so far", type(exc).__name__, exc, self._last_save_said(), c["substrate_save_failures"])
+            self._say(logging.ERROR, "save", "Elmer's substrate was NOT saved to %s (%s: %s); the next pulse tries again; the last good save: "
+                      "%s; %d failures so far", self._state_file, type(exc).__name__, exc, self._last_save_said(), c["substrate_save_failures"])
             return False
 
     def _last_save_said(self) -> str:
         return "%.0f s ago" % (time.time() - self._saved_at) if self._saved_at is not None else "none in this process"
 
     def _substrate_save_status(self) -> Dict[str, Any]:
-        """The last verified save and what was learned since. A crash loses that much, from ANY source."""
+        """The last good save and what was learned since. A crash loses that much, from ANY source."""
         out: Dict[str, Any] = dict(self._save_counts, a_crash_loses="what Elmer's substrate learned since its last save, from any source",
                                    last_verified_save_s_ago=None if self._saved_at is None else round(time.time() - self._saved_at))
         try:
@@ -860,7 +707,7 @@ class ElmerHook(OpenClawAdapter):
         return out
 
     def _conduit_status(self) -> Dict[str, Any]:
-        """Counts only: what was read off the mind's conduit, what became of it, and what the River intake did with events."""
+        """Counts only: what came from the mind, what became of it, and what the River intake did with events."""
         out: Dict[str, Any] = {
             "events_seen": self._river_events_seen,
             "embeddings_deposited": self._river_events_deposited,
@@ -869,11 +716,7 @@ class ElmerHook(OpenClawAdapter):
             "events_not_taken_in": self._river_events_failed,
             "events_without_a_substrate": self._river_events_no_substrate,
             "pulse_errors": self._pulse_errors,
-            "rim": self._rim_problem() or "whole",
         }
-        out.update(self._conduit_counts)
-        out.update(self._conduit.status())
-        out["stalled_for_s"] = None if self._stall is None else round(time.monotonic() - self._stall["since"])
         out.update(self._substrate_save_status())
         try:
             manager = getattr(self._engine, "_socket_manager", None)
@@ -1016,6 +859,7 @@ class ElmerHook(OpenClawAdapter):
         result = self._engine.start()
         if self._engine._starting or not self._engine._started:
             return result                               # another start is under way (or has just failed): the mark is its to set
+        self._look_at_the_load()
         self._started = True
         logger.info("ElmerHook started (eager — brainstem always on)")
         return result
