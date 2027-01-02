@@ -23,6 +23,7 @@ stats() / health():
 #   What: stop_pulse(wait_s): the pulse is asked to end and waited for, nothing is torn down: the host calls it before it saves the mind and the Commons, stop() later.
 #         The rows for the body's encoder are owed from the dip that learned (or the body that came, or was replaced) until they are in that body's array
 #         (_rows_for_the_body): they went out only in the pulse that learned, and a body that was not there then, or a fill that failed, lost them.
+#         no_bucket(why): a host that gives Elmer none says so, and the next pulse is one ERROR. Before the host has spoken the pulse says nothing.
 # [2027-01-02 02:50] DudeMan CC (Claude Opus 5.6, laptop; order "the bucket on the mind", final wheel 3c34ec3) -- the novelty is the core's own word
 #   What: novelty = new / learned, both from the dip's own answer. A pulse whose dip taught nothing has none (None: not known, not zero). Why: the growth of the node
 #         count, used before, could not tell once the substrate was full. How: the wheel's dip now says `new`, the learned directions that made a node.
@@ -568,6 +569,7 @@ class ElmerHook(OpenClawAdapter):
         self._pulse_errors = 0                # pulse cycles that raised (ERROR)
         self._say = Say(logger)               # at once, then one line a minute per kind
         self._bucket: Any = None                       # this organ's bucket on the mind, from the host (take_bucket); its one act is dip(core)
+        self._no_bucket, self._no_bucket_said = "", False   # why the host gives none (no_bucket); said once
         self._bound: Any = None                        # the core whose target was bound
         self._dip_counts = {"dips_that_learned_nothing": 0, "dip_failures": 0, "pulses_without_a_core": 0, "pulses_rows_waited_for_a_body": 0, "dip_ms_sum": 0, "dip_ms_max": 0}
         self._rows_owed = False                        # Elmer learned something that the body's encoder has not been given
@@ -587,10 +589,18 @@ class ElmerHook(OpenClawAdapter):
         """The host gives Elmer its own bucket on the mind, once. From the next pulse on, Elmer dips it."""
         self._bucket = bucket
 
+    def no_bucket(self, why: str) -> None:
+        """The host has started and gives Elmer no bucket, for this reason."""
+        self._no_bucket = why
+
     def _dip_into_the_mind(self) -> None:
         """One dip: what fired in the mind since the last one, through Elmer's own rim, into Elmer's own core. Rust does all of it; here are only counts."""
         if self._bucket is None or not self._started:
-            return                                      # nobody gave one, or the engine is not up: the next dip has what fired since
+            # the first pulses run before the host hands anything over, and a host may have no mind to dip into: then there is simply none
+            if self._bucket is None and self._no_bucket and not self._no_bucket_said:
+                self._no_bucket_said = True
+                logger.error("Elmer takes NOTHING from the mind in this run: its host gave it no bucket: %s", self._no_bucket)
+            return
         c, core = self._dip_counts, self._core_of_the_substrate()
         if core is None:
             c["pulses_without_a_core"] += 1
@@ -750,6 +760,7 @@ class ElmerHook(OpenClawAdapter):
             "events_without_a_substrate": self._river_events_no_substrate,
             "pulse_errors": self._pulse_errors,
             "has_a_bucket": self._bucket is not None,
+            "why_no_bucket": self._no_bucket,
             "novelty_of_the_last_dip": self._novelty,
             "load_left_out": dict(self._load_left_out),
         }

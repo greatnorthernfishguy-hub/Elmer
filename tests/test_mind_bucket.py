@@ -370,6 +370,23 @@ def test_a_body_that_comes_before_elmer_knows_anything_gets_no_news(dipping):
     assert sock._take_own_rows() is None and hook.intake_figures()["dip_failures"] == 0
 
 
+def test_the_pulses_before_the_hand_over_say_nothing_and_a_host_that_gives_none_is_one_error(dipping, caplog):
+    """Review 8, 1 and 6. The pulse starts with the hook; the host speaks later."""
+    mind, _sock, _eco, hook = dipping
+    bucket, hook._bucket = hook._bucket, None
+    with caplog.at_level(logging.INFO, logger=elmer_hook.logger.name):
+        mind.step([_far(1)])
+        hook._pulse_cycle(), hook._pulse_cycle()
+        assert _errors(caplog) == [] and "dips" not in hook.intake_figures()
+        hook.no_bucket("RuntimeError: the switch is off")
+        for _ in range(3):
+            hook._pulse_cycle()
+    assert _errors(caplog) == ["Elmer takes NOTHING from the mind in this run: its host gave it no bucket: RuntimeError: the switch is off"]
+    hook.take_bucket(bucket)
+    hook._pulse_cycle()
+    assert hook.intake_figures()["learned"] == 1, "what fired since the bucket was made"
+
+
 def test_a_host_that_gives_no_bucket_gets_no_line_and_no_dip(rig, caplog):
     _sock, _eco, hook = rig
     with caplog.at_level(logging.WARNING, logger=elmer_hook.logger.name):
