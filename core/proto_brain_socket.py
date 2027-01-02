@@ -9,12 +9,15 @@ Runs alongside the frozen BrainSocket. The frozen one is the stable
 reference. This one is alive and learning.
 
 # ---- Changelog ----
+# [2027-01-02 03:55] DudeMan CC (Claude Opus 5.6, laptop; outside review 8, high 2) -- a reader of the rows gets its own copy
+#   What: _take_own_rows() copies the 65 x 8 numbers (2 kB) under the lock; the third array and its exchange are gone. Why: a text turn (SocketManager.route) and the
+#         background drain both call process(): the second reader gave the first one's array back to the writer. How: what a reader holds nobody else has.
 # [2027-01-02] DudeMan CC (Claude Opus 5.6, laptop; order "the bucket on the mind", D5, D6) -- the encoder reads Elmer's own substrate too
 #   What: rows_to_fill() / rows_filled(n): when a dip of Elmer's bucket taught it something, Elmer's own core writes its own nodes into an array made once
 #         (NGLiteCore.encoder_rows, called by elmer_hook), and the next cycle gives the encoder that array beside what the Commons brought, in ONE
 #         forward (UniAI GraphEncoder.forward: own_rows, n_own_rows). A cycle with neither is the idle cycle, as before.
 #   Why:  the body was meant to read Elmer's own substrate (2026-03-28, d86f6d0) and never did: the name it read was in no version of the ecosystem.
-#   How:  three arrays change places under one short lock: one to fill, one filled, one in the encoder's hands. Nothing is copied.
+#   How:  two arrays change places under one short lock: one to fill, one filled.
 #         _read_river_delta() (the Commons) is the one of 2026-10-11, unchanged: this branch had replaced it on 2026-12-29 by the conduit's reader (git has
 #         it); it is back. Since the daemon copies no turn there any more, it brings tool results, the harness's prompts and the organs' own rows.
 # [2026-10-14] Claude Code (Opus 5.5, lane atomic-saves) — a failed restore keeps the files instead of saving over them
@@ -324,8 +327,8 @@ class ProtoUniBrainSocket(ElmerSocket):
         self._river_since = 0.0          # Commons recency watermark (newest deposit already read)
         self._river_reads = 0            # cycles that delivered River entries
         self._river_entries = 0          # entries delivered in total
-        self._rows_lock = threading.Lock()   # the pulse's thread fills, the brain drain's thread takes
-        self._rows_fill, self._rows_ready, self._rows_read = (np.zeros((_OWN_ROWS, 8), dtype=np.float32) for _ in range(3))
+        self._rows_lock = threading.Lock()   # the pulse's thread fills; a text turn and the brain drain's thread take
+        self._rows_fill, self._rows_ready = (np.zeros((_OWN_ROWS, 8), dtype=np.float32) for _ in range(2))
         self._rows_count = 0             # nodes in the filled one
         self._rows_new = False           # the filled one has not been given to the encoder yet
         self._deposit_warned = False
@@ -1065,13 +1068,12 @@ class ProtoUniBrainSocket(ElmerSocket):
             self._rows_count, self._rows_new = n, True
 
     def _take_own_rows(self):
-        """(array, nodes) as last written, once; None when nothing was learned since. It stays as it is until this is called again (one reader)."""
+        """(a copy of its own for the caller, nodes) as last written, to ONE of the readers; None when nothing was written since."""
         with self._rows_lock:
             if not self._rows_new:
                 return None
             self._rows_new = False
-            self._rows_ready, self._rows_read = self._rows_read, self._rows_ready
-            return self._rows_read, self._rows_count
+            return self._rows_ready.copy(), self._rows_count
 
     def _read_river_delta(self):
         """Read the River's new deposits from the Commons (the recency bucket).

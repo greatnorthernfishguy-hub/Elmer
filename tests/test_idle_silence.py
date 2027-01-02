@@ -2,6 +2,7 @@
 Tests for E1 (2026-10-12): protoUniBrain's idle cycles are silence for Flow-Lenia F1.
 
 # ---- Changelog ----
+# [2027-01-02 03:55] DudeMan CC (Claude Opus 5.6, laptop; outside review 8, high 2) -- two readers of Elmer's rows
 # [2027-01-02 02:52] DudeMan CC (Claude Opus 5.6, laptop) -- each array lent to Elmer's core owns its data (the final wheel takes no view)
 # [2027-01-02] DudeMan CC (Claude Opus 5.6, laptop; order "the bucket on the mind") -- Elmer's own nodes are traffic too, once after each dip that taught it
 #   something; with what the Commons brought they go in ONE forward. What was asserted is unchanged.
@@ -145,21 +146,49 @@ def test_elmers_own_nodes_are_traffic_once_and_go_in_one_forward_with_the_common
     assert eng.captures == [False, True, False, True] and s._error_count == 0
 
 
-def test_the_array_in_the_encoders_hands_is_not_written_and_none_is_made_anew(medium):
+def test_two_readers_never_share_an_array_with_each_other_or_with_the_writer(medium):
+    """Review 8, high 2: a text turn and the drain both read. In the order that broke it: A takes, a dip, B takes, two more dips; A still reads."""
     s = _socket(_Engine())
-    arrays = {id(a) for a in (s._rows_fill, s._rows_ready, s._rows_read)}
     _learned(s, 0.5)
-    got, n = s._take_own_rows()
-    kept = got.copy()
-    for k in range(4):
-        _learned(s, 0.1 * k, 0.2)
-        assert np.array_equal(got, kept) and n == 1
-    assert s._take_own_rows()[1] == 2 and s._take_own_rows() is None
-    assert {id(a) for a in (s._rows_fill, s._rows_ready, s._rows_read)} == arrays and len(arrays) == 3
+    a, n = s._take_own_rows()
+    assert s._take_own_rows() is None, "one of them gets it, the other the idle cycle"
+    _learned(s, 0.25)
+    b, _ = s._take_own_rows()
+    _learned(s, 0.75), _learned(s, 0.9)
+    assert n == 1 and a[1, 4] == 0.5 and b[1, 4] == 0.25
+    for x in (a, b):
+        assert not any(np.shares_memory(x, y) for y in (s._rows_fill, s._rows_ready)) and x.flags.owndata
+    assert not np.shares_memory(a, b)
+
+
+def test_two_readers_beside_a_writer_see_only_whole_writes(medium):
+    import threading
+    s, stop, bad, got = _socket(_Engine()), threading.Event(), [], []
+
+    def read():
+        while not stop.is_set():
+            own = s._take_own_rows()
+            if own is not None:
+                rows, _n = own
+                first = rows[1:, 4].copy()
+                for _ in range(20):
+                    if not (rows[1:, 4] == first[0]).all():
+                        bad.append(rows[1:, 4].copy())
+                got.append(first[0])
+    readers = [threading.Thread(target=read) for _ in range(2)]
+    for t in readers:
+        t.start()
+    for k in range(1, 3001):
+        s.rows_to_fill()[1:, 4] = k
+        s.rows_filled(64)
+    stop.set()
+    for t in readers:
+        t.join()
+    assert bad == [] and len(got) > 1 and len(set(got)) == len(got), "no write was given to both"
 
 
 def test_every_array_lent_to_the_core_owns_its_data_and_is_what_encoder_rows_takes(medium):
-    """The wheel refuses a view, a read-only array, another type or order with a ValueError: all three are lent in turn."""
+    """The wheel refuses a view, a read-only array, another type or order with a ValueError: both are lent in turn."""
     import ng_tract
     core = ng_tract._NGLiteCore("body", {"receptor_layer_enabled": False})
     s, seen = _socket(_Engine()), set()
@@ -169,6 +198,6 @@ def test_every_array_lent_to_the_core_owns_its_data_and_is_what_encoder_rows_tak
         s.rows_filled(core.encoder_rows(a))
         s._take_own_rows()
         seen.add(id(a))
-    assert len(seen) == 3
+    assert len(seen) == 2
     with pytest.raises(ValueError):
         core.encoder_rows(s.rows_to_fill()[:])
