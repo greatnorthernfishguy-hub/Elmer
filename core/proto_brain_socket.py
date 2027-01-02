@@ -9,57 +9,14 @@ Runs alongside the frozen BrainSocket. The frozen one is the stable
 reference. This one is alive and learning.
 
 # ---- Changelog ----
-# [2026-12-29 22:10] DudeMan CC (laptop; brief conduit1229 addendum 15 point 2) -- the reader leaves this socket
-#   What: _read_river_delta() returns the newest entry the intake offered (offer_entry()). The file, the cursor, the
-#         emptying and the held list of vectors are gone from here (core/mind_conduit.py, elmer_hook._take_in_conduit).
-#   Why:  outside review 1 H3: this socket acknowledged vectors it kept only in memory; a replaced or absent body lost them.
-#   How:  one slot, one short lock. The encoder still gets the wheel's own entry object, whole.
-# [2026-12-29 17:16] DudeMan CC (laptop; brief conduit1229 addendum 12) -- words only: Elmer's NG-Lite instance is Elmer's
-#   SUBSTRATE (the deposit goes in and it works it); the BUCKET is the scoop taken out (get_context).
-# [2026-12-29 17:01] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 addendum 9 point 3) -- the Python
-#   frame-magic scan is REMOVED from _read_river_delta()
-#   What: the mid-file `data.find(b"TB")` scan before the wheel's reader is gone.
-#   Why:  the wheel's TractReader finds the next frame by itself, so the scan was code with no job: a deliberate
-#         breaking of it (the magic looked for the wrong way round) was caught by no test.
-#   How:  the bytes read from the cursor are handed to ng_tract.TractReader as they are.
-# [2026-12-29 15:08] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 addenda 6 + 7) -- the conduit's fired-node
-#   vectors are held for Elmer's existing River intake
-#   What: _read_river_delta() also unpacks the eighth field of EVERY topology entry it reads (fired_node_embeddings, one
-#         raw <f4 vector or nil per fired node, in the mind's firing order) and holds the vectors, in the order read,
-#         until take_fired_embeddings() hands them over as events ({'embedding': vector}: no target, no label, nothing
-#         invented). Counts: _river_fired_nodes, _river_embeddings_held_total, _river_embeddings_missing (WARN, counted),
-#         _river_entries_undecoded (WARN, counted), _river_entries_without_field.
-#   Why:  the Executive's addenda 6 and 7 (the architect's ruling: deposits and buckets only): every fired node's vector
-#         goes raw, uncapped, into Elmer's ONE existing substrate instance through Elmer's existing intake
-#         (elmer_hook._on_river_events). This socket owns the conduit's only cursor, so it is the only place the
-#         entries can be unpacked; it deposits NOTHING itself and holds no deposit loop.
-#   How:  vectors are collected per read and added to the held list only after the cursor is written, so a cycle whose
-#         cursor write failed (and is read again) does not hand the same vectors over twice. No cap anywhere: the held
-#         list grows until Elmer's pulse takes it (count in conduit_status()).
-# [2026-12-29 13:28] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 PART B) -- the body reads its own mind's conduit again
-#   What: (1) _read_river_delta() (same name, restored in place: LAW 3) reads tracts/neurograph/proto_unibrain.tract
-#             from its cursor (proto_unibrain.cursor), as the #249/#251 reader did, with their fixes kept: the
-#             magic scan b"TB", the cursor, a failure said at ERROR. It returns the NEWEST topology entry itself
-#             (the wheel's PyTopologyEntry), so the encoder's Rust path (extract_topology_features) is the one taken;
-#             #251 turned the entry into a dict, which sent it down the encoder's slow dict path.
-#         (2) The Commons bucket (get_commons().bucket_recent) and the re-embedding of Commons text with ng_embed
-#             are REMOVED from the body's intake: _RIVER_BUCKET_LIMIT, the watermark _river_since and
-#             _river_row_vector are gone (the F0 tool that shared _river_row_vector now carries its own copy).
-#         (3) New counts: _river_passed (entries read off the conduit that the encoder did not get, because it takes
-#             one entry a forward and this cycle read more than one), _river_emptied (times the read conduit was emptied).
-#         (4) Once everything on the conduit is read and it is at least _CONDUIT_EMPTY_BYTES long, it is emptied
-#             under the tract's own lock, so the mind's writer (which stops at a size bound) can go on.
-#   Why:  Josh 2026-12-29: a part of the mind is connected to the mind directly; the Commons is not for the mind's
-#         own experiences. Since 2026-10-11 the body was grown on re-embedded tool-result and turn text. The mind
-#         now writes what each of its steps did on this conduit (NeuroGraph ng_topology_delta.py).
-#   How:  the path comes from core.instance_paths.tracts_root() (ET_TRACTS_DIR). The read holds the tract's flock
-#         shared, so it never ends inside a frame being written. The cursor is written through a temp file and
-#         os.replace. A cursor past the end of the file (the file was emptied or replaced) restarts at 0 with a
-#         WARNING. Emptying = flock exclusive on the inode the writer locks, re-check that the path is still that
-#         inode and that nothing was appended since the read, ftruncate(0), cursor to 0; the writer appends
-#         (O_APPEND) at the new end. No existing emptier could be used: the only one is NGTractBridge._compact_tract
-#         in the vendored bridge, a method bound to a bridge instance and to the bridge's own cursor file.
-#         NOT built here (it waits for a ruling): the body's own Cricket-rimmed substrate between this read and the encoder.
+# [2027-01-02] DudeMan CC (Claude Opus 5.6, laptop; order "the bucket on the mind", D5, D6) -- the encoder reads Elmer's own substrate too
+#   What: rows_to_fill() / rows_filled(n): when a dip of Elmer's bucket taught it something, Elmer's own core writes its own nodes into an array made once
+#         (NGLiteCore.encoder_rows, called by elmer_hook), and the next cycle gives the encoder that array beside what the Commons brought, in ONE
+#         forward (UniAI GraphEncoder.forward: own_rows, n_own_rows). A cycle with neither is the idle cycle, as before.
+#   Why:  the body was meant to read Elmer's own substrate (2026-03-28, d86f6d0) and never did: the name it read was in no version of the ecosystem.
+#   How:  three arrays change places under one short lock: one to fill, one filled, one in the encoder's hands. Nothing is copied.
+#         _read_river_delta() (the Commons) is the one of 2026-10-11, unchanged: this branch had replaced it on 2026-12-29 by the conduit's reader (git has
+#         it); it is back. Since the daemon copies no turn there any more, it brings tool results, the harness's prompts and the organs' own rows.
 # [2026-10-14] Claude Code (Opus 5.5, lane atomic-saves) — a failed restore keeps the files instead of saving over them
 #   What: when _restore_evolved_weights() fails, proto_weights.pt and proto_lenia_state.pt are renamed to
 #         <name>.unloadable-<stamp> (os.replace, no copy) and the failure is an ERROR naming them.
@@ -270,6 +227,16 @@ _WEIGHT_STATS_LOG_PATH = os.path.expanduser("~/.elmer/weight_stats.jsonl")
 _ADAPTER_STUCK_THRESHOLD = 200     # consecutive saturated steps before kick
 _ADAPTER_SAT_THRESHOLD = 0.75      # fraction of decoder signals pegged at 0/1 = stuck
 
+# River bucket width: at most this many of the newest not-yet-seen Commons deposits per process() cycle.
+# The CC deposits about one per minute (one per 60 s drain cycle); each text deposit is embedded here, and
+# ng_embed measured 5.7 s per ~1.6 kB CC text on this laptop (warm, nice 10, live daemon running), so the cap
+# bounds the extra work outside the body lock to ~25 s after a restart or a burst. Older entries of a burst
+# beyond the cap are skipped (the watermark moves to the newest): the bucket samples the stream.
+_RIVER_BUCKET_LIMIT = 4
+
+# The array Elmer's core writes its own nodes into: row 0 = the 8 global numbers, then as many nodes as the encoder takes (GraphEncoder.max_positions).
+_OWN_ROWS = 65
+
 
 def _lazy_imports():
     global _torch, _brain_module, _lenia_module, _encoder_module, _splat_adapter_module
@@ -354,11 +321,13 @@ class ProtoUniBrainSocket(ElmerSocket):
         self._adapter_stuck_steps = 0
         self._adapter_kick_count = 0
         self._adapter_sat_frac = 0.0
-        self._river_offer_lock = threading.Lock()   # the pulse thread offers, the brain drain thread takes
-        self._river_offered = None       # the newest entry of the mind's conduit not yet given to the encoder
-        self._river_reads = 0            # entries given to the encoder
-        self._river_entries = 0          # entries offered
-        self._river_passed = 0           # offered and overtaken by a newer one before the encoder's next cycle
+        self._river_since = 0.0          # Commons recency watermark (newest deposit already read)
+        self._river_reads = 0            # cycles that delivered River entries
+        self._river_entries = 0          # entries delivered in total
+        self._rows_lock = threading.Lock()   # the pulse's thread fills, the brain drain's thread takes
+        self._rows_fill, self._rows_ready, self._rows_read = (np.zeros((_OWN_ROWS, 8), dtype=np.float32) for _ in range(3))
+        self._rows_count = 0             # nodes in the filled one
+        self._rows_new = False           # the filled one has not been given to the encoder yet
         self._deposit_warned = False
 
     def set_body_lock(self, lock) -> None:
@@ -564,8 +533,10 @@ class ProtoUniBrainSocket(ElmerSocket):
         try:
             autonomic = context.get('autonomic_state', 'PARASYMPATHETIC')
 
-            # Read what the mind did since the last cycle (its own conduit, a BTF tract)
+            # Read latest topology delta from the River (BTF tract)
             latest_delta = self._read_river_delta()
+            # Elmer's own substrate, when a dip taught it something since the last cycle
+            _own = self._take_own_rows()
 
             # Serialize body access with Tonic — same physical memory.
             # Both run in separate threads on the same tensor memory.
@@ -575,7 +546,7 @@ class ProtoUniBrainSocket(ElmerSocket):
 
             _capture = getattr(self._lenia, "capture_context", None)
             # E1 (2026-10-12): no River input this cycle = the encoder's idle filler = silence for the flow (§4.4)
-            _river_input = latest_delta is not None
+            _river_input = latest_delta is not None or _own is not None
             if _capture is None:
                 _capture_ctx = contextlib.nullcontext()
             else:
@@ -594,6 +565,7 @@ class ProtoUniBrainSocket(ElmerSocket):
                         topology_delta=_topo,
                         outcome_embeddings=_outcomes,
                         autonomic_state=autonomic,
+                        **({} if _own is None else {"own_rows": _own[0], "n_own_rows": _own[1]}),
                     )
                     body_output = self._brain.transformer_body(
                         input_ids=None,
@@ -1082,35 +1054,103 @@ class ProtoUniBrainSocket(ElmerSocket):
         except Exception as exc:
             logger.debug("ProtoUniBrain: weight stats log failed: %s", exc)
 
-    def offer_entry(self, entry: Any) -> None:
-        """The newest entry of the mind's conduit, from the intake (elmer_hook's pulse). A newer one takes its place."""
-        with self._river_offer_lock:
-            if self._river_offered is not None:
-                self._river_passed += 1
-            self._river_offered = entry
-            self._river_entries += 1
+    def rows_to_fill(self) -> np.ndarray:
+        """The array Elmer's core writes its own nodes into. Only the pulse's thread has it, until rows_filled()."""
+        return self._rows_fill
+
+    def rows_filled(self, n: int) -> None:
+        """The core wrote `n` of its nodes into it. A newer one takes the place of one the encoder has not used: it is the same substrate, later."""
+        with self._rows_lock:
+            self._rows_fill, self._rows_ready = self._rows_ready, self._rows_fill
+            self._rows_count, self._rows_new = n, True
+
+    def _take_own_rows(self):
+        """(array, nodes) as last written, once; None when nothing was learned since. It stays as it is until this is called again (one reader)."""
+        with self._rows_lock:
+            if not self._rows_new:
+                return None
+            self._rows_new = False
+            self._rows_ready, self._rows_read = self._rows_read, self._rows_ready
+            return self._rows_read, self._rows_count
 
     def _read_river_delta(self):
-        """What the mind did since the last cycle: the newest entry of its own conduit, as the wheel's own entry object.
+        """Read the River's new deposits from the Commons (the recency bucket).
 
-        The encoder takes one entry a forward, so of several offered since the last cycle it gets the newest; the others
-        are counted in _river_passed (their vectors went into Elmer's substrate all the same). The file, its cursor and
-        the acknowledging are the intake's (core/mind_conduit.py): nothing is lost here when this socket is replaced
-        except the one entry it was offered and had not used.
+        The River pools in the Commons: NeuroGraph deposits its fired-node topology, raw conversation
+        experience and outcomes there (medium-propagation, no addressed tracts), and so do the peers. This
+        bucket takes the deposits newer than the last read, oldest first, at most _RIVER_BUCKET_LIMIT, and
+        turns each into one 768-d embedding for the encoder's outcome path: the deposit's raw text embedded
+        here (LAW 7: interpretation at the bucket) when it carries text, else the deposit's own embedding.
 
-        Returns {'topology': PyTopologyEntry, 'outcomes': None}, or None when nothing new came (the idle path).
+        Returns {'topology': None, 'outcomes': List[np.ndarray]} or None when nothing new arrived (the
+        encoder's idle path).
+
+        # ---- Changelog ----
+        # [2026-10-11] Claude Code (Opus 5.5, lane river-feed-fix) — read the Commons, not a dead tract
+        #   What: replaced the tracts/neurograph/proto_unibrain.tract + .cursor reader with a Commons
+        #         bucket_recent(since=watermark, with_embedding=True) read. Same name, same return shape.
+        #   Why:  no writer of tracts/neurograph/<peer>.tract exists since Commons Track 2 (NeuroGraph
+        #         neurograph_rpc._deposit_*_to_river -> commons.deposit); see the module changelog.
+        #   How:  the process's Commons via commons.get_commons() (the host decides which medium that is);
+        #         watermark = the newest recency timestamp read; failures log once per cycle at ERROR, as before.
+        # [2026-05-25] CC — Fix #251 / #249 (topology entries, BTF magic, cursor) — superseded by the above.
+        # -------------------
         """
-        with self._river_offer_lock:
-            entry, self._river_offered = self._river_offered, None
-            if entry is None:
+        try:
+            from commons import get_commons
+            medium = get_commons()
+            rows = medium.bucket_recent(limit=_RIVER_BUCKET_LIMIT, since=self._river_since,
+                                        with_embedding=True)
+            if not rows:
+                return None
+            embeddings = []
+            newest = self._river_since
+            for row in reversed(rows):           # bucket_recent is newest first; the encoder wants oldest first
+                ts, vec = self._river_row_vector(row)
+                newest = max(newest, ts if ts is not None else newest)
+                if vec is not None:
+                    embeddings.append(vec)
+            self._river_since = newest
+            if not embeddings:
                 return None
             self._river_reads += 1
-        return {"topology": entry, "outcomes": None}
+            self._river_entries += len(embeddings)
+            return {"topology": None, "outcomes": embeddings}
 
-    def encoder_status(self) -> Dict[str, int]:
-        """Counts only: entries offered, given to the encoder, and passed over for a newer one."""
-        return {"entries_offered_to_the_body": self._river_entries, "entries_given_to_the_encoder": self._river_reads,
-                "entries_passed_for_a_newer_one": self._river_passed}
+        except Exception as exc:
+            logger.error("River read failed: %s", exc)
+            return None
+
+
+    @staticmethod
+    def _river_row_vector(row):
+        """One Commons recency-bucket row -> (deposit timestamp upper edge or None, 768-d float32 vector or None).
+
+        The deposit's raw text (metadata text / user_text / assistant_text) embedded with ng_embed when it
+        carries text (LAW 7: interpretation at the bucket), else the deposit's own embedding. Shared with the
+        F0 tool (scripts/proto_flow_f0_restore.py --commons) so the probe sees the River exactly as process() does.
+        """
+        _tid, _w, reasoning, meta, emb = row[:5]
+        try:
+            # Commons.bucket_recent reports the recency as "recency@<ts:.3f>" (rounded to the ms), so the real
+            # last_updated can lie up to 0.5 ms above the printed value: return the upper edge, or a since=<ts>
+            # watermark would hand the same deposit back on the next cycle.
+            ts = float(str(reasoning).rsplit("@", 1)[1]) + 0.0005
+        except Exception:
+            ts = None
+        text = ""
+        if isinstance(meta, dict):
+            text = "\n\n".join(str(meta[k]) for k in ("text", "user_text", "assistant_text") if meta.get(k))
+        vec = None
+        if text:
+            from ng_embed import embed
+            vec = embed(text)
+        elif emb is not None:
+            vec = emb
+        if vec is None:
+            return ts, None
+        vec = np.asarray(vec, dtype=np.float32).reshape(-1)
+        return ts, (vec if vec.size else None)
 
     def health(self) -> SocketHealth:
         h = self._make_health("healthy" if self._loaded else "offline")

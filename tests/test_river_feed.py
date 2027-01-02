@@ -3,22 +3,6 @@ Tests for protoUniBrain's River feed (the Commons bucket), its ET_TRACTS_DIR-sco
 ELMER_WORKSPACE_DIR-scoped instance files (#1075 / #1079).
 
 # ---- Changelog ----
-# [2027-01-01 22:04] DudeMan CC (Claude Opus 5.6, laptop; rework0101 wiring) -- the conduit file's reader is deleted, and its tests with it. What the body hears is in
-#   tests/test_body_hears.py. What stays here: the body's own deposits and the instance paths.
-# [2026-12-30 14:07] DudeMan CC (laptop; brief conduit1229 addendum 23; outside review 5) -- the real wheel's repair while a pass is open; no count outlives its line
-# [2026-12-30 10:18] DudeMan CC (laptop; brief conduit1229 addendum 22; outside review 4 H2) -- the real wheel's tail repair and this reader judge a header alike
-# [2026-12-30 05:25] DudeMan CC (laptop; brief conduit1229 addendum 21; outside review 3) -- an append behind a damaged tail; the tail is said each time
-# [2026-12-30 02:13] DudeMan CC (laptop; brief conduit1229 addendum 20) -- one handle a pass, the file by device and inode, the cursor at zero before
-#   the cut: another file of the same length, a file of two bytes, a tail repaired meanwhile (outside review 2: R1, R2).
-# [2026-12-29 22:12] DudeMan CC (laptop; brief conduit1229 addendum 15 point 7) -- the reader's own tests (core/mind_conduit.py)
-#   What: acknowledgement per entry, the file's identity, the failure between the cut and the cursor, damage in the middle and
-#         at the end, an append waiting inside the emptying window, a writer and a reader side by side.
-#   Why:  outside review 1 M7: the earlier race test appended before the emptying began.
-# [2026-12-29 13:28] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 PART B) -- the River feed is the mind's conduit
-#   What: the Commons-bucket tests are replaced by tests of the restored tract + cursor reader: real entries written
-#         with the wheel's own deposit_topology under a made-up ET_TRACTS_DIR, read by _read_river_delta().
-#   Why:  the body reads its own mind's conduit, not the Commons (proto_brain_socket.py changelog 2026-12-29).
-#   How:  the real ng_tract wheel (no fake) for the conduit tests; a Commons or ng_embed that is touched fails the test.
 # [2026-10-11] Claude Code (Opus 5.5, lane river-feed-fix) — created
 #   What: _read_river_delta() buckets the Commons (watermark, oldest-first order, raw text embedded at the bucket,
 #         embedding fallback, bounded, no re-delivery from the ms-rounded recency); deposits use the canonical deposit_experience(raw, source, tract_paths)
@@ -36,7 +20,123 @@ import numpy as np
 import pytest
 
 from core import instance_paths
-from core.proto_brain_socket import ProtoUniBrainSocket
+from core.proto_brain_socket import ProtoUniBrainSocket, _RIVER_BUCKET_LIMIT
+
+
+class _FakeCommons:
+    """bucket_recent over a list of (target_id, ts, metadata, embedding), newest first, like commons.Commons."""
+
+    def __init__(self):
+        self.rows = []
+        self.calls = []
+
+    def add(self, tid, ts, meta, emb):
+        self.rows.append((tid, ts, meta, emb))
+
+    def bucket_recent(self, limit=50, since=0.0, with_metadata=False, with_embedding=False):
+        self.calls.append({"limit": limit, "since": since, "with_embedding": with_embedding})
+        out = []
+        for tid, ts, meta, emb in sorted(self.rows, key=lambda r: r[1], reverse=True):
+            if ts <= since:
+                break
+            out.append((tid, 0.5, f"recency@{ts:.3f}", meta, emb))   # rounded to the ms, as commons.Commons
+            if len(out) >= limit:
+                break
+        return out
+
+
+@pytest.fixture
+def river(monkeypatch):
+    medium = _FakeCommons()
+    commons_mod = types.ModuleType("commons")
+    commons_mod.get_commons = lambda config=None: medium
+    monkeypatch.setitem(sys.modules, "commons", commons_mod)
+    embedded = []
+    embed_mod = types.ModuleType("ng_embed")
+
+    def embed(text):
+        embedded.append(text)
+        v = np.zeros(768, dtype=np.float32)
+        v[len(text) % 768] = 1.0
+        return v
+
+    embed_mod.embed = embed
+    monkeypatch.setitem(sys.modules, "ng_embed", embed_mod)
+    return medium, embedded
+
+
+def test_empty_river_is_idle(river):
+    sock = ProtoUniBrainSocket()
+    assert sock._read_river_delta() is None
+    assert sock._river_since == 0.0
+
+
+def test_new_deposits_reach_encoder_oldest_first_and_watermark_advances(river):
+    medium, embedded = river
+    medium.add("cc:experience:a", 100.0, {"text": "first"}, None)
+    medium.add("cc:experience:b", 200.0, {"text": "second turn"}, None)
+    sock = ProtoUniBrainSocket()
+    d = sock._read_river_delta()
+    assert d["topology"] is None
+    assert len(d["outcomes"]) == 2
+    assert embedded == ["first", "second turn"]          # oldest first, raw text embedded at the bucket
+    assert all(v.shape == (768,) and v.dtype == np.float32 for v in d["outcomes"])
+    assert sock._river_since == pytest.approx(200.0005)
+    assert medium.calls[-1]["with_embedding"] is True
+    # nothing new -> idle; the watermark is passed to the bucket
+    assert sock._read_river_delta() is None
+    assert medium.calls[-1]["since"] == pytest.approx(200.0005)
+    medium.add("cc:experience:c", 300.0, {"text": "third"}, None)
+    d = sock._read_river_delta()
+    assert len(d["outcomes"]) == 1 and embedded[-1] == "third"
+    assert (sock._river_reads, sock._river_entries) == (2, 3)
+
+
+def test_textless_deposit_uses_its_embedding_and_experience_halves_are_joined(river):
+    medium, embedded = river
+    emb = np.arange(768, dtype=np.float64)
+    medium.add("topology:n1", 10.0, {"kind": "topology_delta", "node_id": "n1"}, emb)
+    medium.add("experience:x", 20.0, {"kind": "experience", "user_text": "hi", "assistant_text": "hello"}, None)
+    medium.add("metrics:y", 30.0, {}, None)                # no text, no embedding -> skipped
+    sock = ProtoUniBrainSocket()
+    d = sock._read_river_delta()
+    assert len(d["outcomes"]) == 2
+    np.testing.assert_array_equal(d["outcomes"][0], emb.astype(np.float32))
+    assert embedded == ["hi\n\nhello"]
+    assert sock._river_since == pytest.approx(30.0005)
+
+
+def test_ms_rounded_recency_does_not_redeliver(river):
+    """bucket_recent prints the recency rounded to 3 decimals; the watermark must not re-read the same deposit."""
+    medium, embedded = river
+    medium.add("cc:experience:a", 1791754897.38149, {"text": "once"}, None)   # prints as ...897.381 (< real ts)
+    sock = ProtoUniBrainSocket()
+    assert len(sock._read_river_delta()["outcomes"]) == 1
+    assert sock._read_river_delta() is None
+    assert embedded == ["once"]
+    medium.add("cc:experience:b", 1791754897.3830, {"text": "next"}, None)
+    assert len(sock._read_river_delta()["outcomes"]) == 1 and embedded[-1] == "next"
+
+
+def test_bucket_is_bounded(river):
+    medium, _ = river
+    for i in range(_RIVER_BUCKET_LIMIT + 10):
+        medium.add(f"cc:experience:{i}", float(i + 1), {"text": f"t{i}"}, None)
+    sock = ProtoUniBrainSocket()
+    d = sock._read_river_delta()
+    assert len(d["outcomes"]) == _RIVER_BUCKET_LIMIT
+    assert medium.calls[-1]["limit"] == _RIVER_BUCKET_LIMIT
+
+
+def test_river_read_failure_is_soft(monkeypatch):
+    commons_mod = types.ModuleType("commons")
+
+    def boom(config=None):
+        raise RuntimeError("no medium")
+
+    commons_mod.get_commons = boom
+    monkeypatch.setitem(sys.modules, "commons", commons_mod)
+    assert ProtoUniBrainSocket()._read_river_delta() is None
 
 
 def test_tracts_root_follows_et_tracts_dir(monkeypatch, tmp_path):

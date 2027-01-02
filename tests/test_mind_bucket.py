@@ -1,0 +1,369 @@
+"""
+Tests: Elmer's own bucket dips into the mind, once a pulse, and the body reads Elmer's own substrate ("the bucket on the mind").
+
+# ---- Changelog ----
+# [2027-01-02] DudeMan CC (Claude Opus 5.6, laptop; order "the bucket on the mind", D2 to D6, C2, C3, C8) -- CREATE
+#   What: the chain on made data: a real step of the real engine, Elmer's pulse dips with the real ng_tract.MindBucket, Elmer's real core learns behind the real
+#         rim, the encoder gets the rows; what a dip taught is kept by NGLite.save() and back after a load; Elmer can reach nothing of the mind through what it
+#         holds; a rim that is not whole means no dip; with no step between two pulses the second teaches nothing and says so; the novelty; what is said.
+#   Why:  bucket_order.md. How: the engine's tree is given by MIND_BUCKET_ENGINE_TREE and the encoder's by MIND_BUCKET_UNIAI_TREE; without them the tests that
+#         need them are SKIPPED, by name. Made data only.
+# -------------------
+"""
+
+import ast
+import gc
+import importlib.util
+import logging
+import os
+import sys
+import threading
+import time
+import types
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import elmer_hook                                                     # noqa: E402
+import test_own_substrate as own                                      # noqa: E402
+from test_own_substrate import DIM, ROOT, _far, _learn, _rim, _rim_vec, _synapses, rig  # noqa: E402, F401
+from ng_ecosystem import NGEcosystem                                  # noqa: E402
+
+ng_tract = pytest.importorskip("ng_tract")
+ENGINE = os.environ.get("MIND_BUCKET_ENGINE_TREE")
+UNIAI = os.environ.get("MIND_BUCKET_UNIAI_TREE")
+needs_engine = pytest.mark.skipif(not ENGINE, reason="MIND_BUCKET_ENGINE_TREE is not set: no engine to take a real step")
+
+
+class Mind:
+    """The real engine on its native stores. Nothing is installed on its step."""
+
+    def __init__(self):
+        if ENGINE not in sys.path:
+            sys.path.append(ENGINE)                                   # behind Elmer's own copies of the vendored files
+        import neuro_foundation as nf
+        self.g = nf.Graph({"native_propagation_enabled": True}, native_node_store=True, native_hyperedge_store=True)
+        self.g.nodes.pdir_adopt()
+        self.n = 0
+
+    def bucket(self):
+        return ng_tract.MindBucket(self.g.nodes)
+
+    def step(self, vectors=()):
+        """One real step in which one new node a vector fires. None = a node without a direction."""
+        ids = []
+        for v in vectors:
+            nid = "n%d" % self.n
+            self.n += 1
+            self.g.create_node(node_id=nid, metadata={})
+            if v is not None:
+                self.g.nodes.pdir_set(nid, np.asarray(v, dtype=np.float32).tobytes())
+            self.g.nodes[nid].voltage = 5.0
+            ids.append(nid)
+        r = self.g.step()
+        assert r.fired_node_ids == ids, "only what this test drove fired"
+        return r
+
+
+@pytest.fixture
+def dipping(rig):
+    """(mind, socket, substrate instance, hook that was given its bucket)."""
+    if not ENGINE:
+        pytest.skip("MIND_BUCKET_ENGINE_TREE is not set: no engine to take a real step")
+    sock, eco, hook = rig
+    mind = Mind()
+    hook.take_bucket(mind.bucket())
+    return mind, sock, eco, hook
+
+
+def _errors(caplog):
+    return [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+# ---------------------------------------------------------------- the chain
+
+def test_what_the_mind_fired_is_learned_by_elmers_core_on_its_own_pulse_and_reaches_the_encoders_array(dipping, caplog):
+    mind, sock, eco, hook = dipping
+    for k in range(5):
+        mind.step([_far(k * 100 + i) for i in range(7)])
+    assert eco._ng.node_count() == 22 and sock._take_own_rows() is None, "the step gives nobody anything"
+    with caplog.at_level(logging.WARNING, logger=elmer_hook.logger.name):
+        hook._pulse_cycle()
+    f = hook.intake_figures()
+    assert (f["dips"], f["learned"], f["rim_caught"], f["refused"], f["no_direction"], f["dips_that_learned_nothing"]) == (1, 35, 0, 0, 0, 0)
+    assert eco._ng.get_stats()["total_outcomes"] == 35 and eco._ng.node_count() == 22 + 35 and hook._mind_status()["rim"] == (22, 22)
+    assert {x.target_id for x in eco._ng.list_synapses()} == {"river:event"} and caplog.text == "" and hook._other == ["health"]
+    rows, n = sock._take_own_rows()
+    assert n == 35 and not rows[0].any() and not rows[36:].any()
+    assert np.allclose(rows[1:36, 4], np.log1p(1) / 10) and (rows[1:36, 6] > 0).all(), "35 nodes, each met once, each with its one link's weight"
+
+
+def test_what_a_dip_teaches_is_what_the_river_intake_would_have_taught(dipping, tmp_path):
+    """The same vectors, through _on_river_events into a second instance: the same nodes and the same links."""
+    mind, _sock, eco, hook = dipping
+    vectors = [_far(i) for i in range(20)] + [_far(3), _rim_vec(1)]
+    mind.step(vectors)
+    hook._pulse_cycle()
+    mine = (_synapses(eco), eco._ng.node_count())
+    NGEcosystem.reset_instance("elmer")
+    other = own._make_instance(tmp_path / "other")
+    assert own._make_hook(other, None)._on_river_events([{"embedding": v / np.linalg.norm(v)} for v in vectors]) == []
+    assert mine == (_synapses(other), other._ng.node_count())
+
+
+def test_what_a_dip_taught_is_kept_by_the_save_and_comes_back_on_load(dipping, tmp_path):
+    """The dip writes into the core past NGLite. The save is the core's own: nothing it needs is kept on the Python side."""
+    mind, _sock, eco, hook = dipping
+    mind.step([_far(i) for i in range(12)])
+    hook._pulse_cycle()                                               # dipped, and saved by the same pulse
+    st = hook._mind_status()
+    assert (st["substrate_saves"], st["outcomes_since_the_last_save"]) == (1, 0)
+    before = _synapses(eco)
+    assert len(before) == 12
+    NGEcosystem.reset_instance("elmer")
+    again = own._make_instance(tmp_path)
+    assert again is not eco and _synapses(again) == before and again._ng.get_stats()["total_outcomes"] == 12
+    assert again.get_context(_far(0))["recommendations"][0][0] == "river:event"
+
+
+def test_with_no_step_between_two_pulses_the_second_teaches_nothing_and_says_so(dipping):
+    """LAW 8, C8."""
+    mind, sock, eco, hook = dipping
+    mind.step([_far(1), _far(2)])
+    hook._pulse_cycle()
+    assert sock._take_own_rows() is not None
+    for k in range(1, 4):
+        hook._pulse_cycle()
+        f = hook.intake_figures()
+        assert (f["dips"], f["learned"], f["dips_that_learned_nothing"]) == (1 + k, 2, k)
+        assert sock._take_own_rows() is None, "the body's cycle stays idle"
+    mind.step([])                                                     # a step in which nothing fires is the same to the bucket
+    hook._pulse_cycle()
+    assert hook.intake_figures()["dips_that_learned_nothing"] == 4 and eco._ng.get_stats()["total_outcomes"] == 2
+    mind.step([_far(3)])
+    hook._pulse_cycle()
+    assert hook.intake_figures()["learned"] == 3
+
+
+@needs_engine
+@pytest.mark.skipif(not UNIAI, reason="MIND_BUCKET_UNIAI_TREE is not set: no encoder")
+def test_the_real_encoder_takes_the_rows_and_the_commons_in_one_forward(dipping):
+    torch = pytest.importorskip("torch")
+    spec = importlib.util.spec_from_file_location("graph_encoder_under_test", os.path.join(UNIAI, "surgery", "graph_encoder.py"))
+    ge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ge)
+    enc = ge.GraphEncoder(hidden_size=16).eval()
+    import core.proto_brain_socket as pbs
+    assert pbs._OWN_ROWS == 1 + enc.max_positions
+    mind, sock, _eco, hook = dipping
+    mind.step([_far(2), _far(3)])
+    hook._pulse_cycle()
+    rows, n = sock._take_own_rows()
+    with torch.no_grad():
+        both = enc(outcome_embeddings=[_far(8)], own_rows=rows, n_own_rows=n)
+        mine, idle = enc(own_rows=rows, n_own_rows=n), enc()
+    assert both.shape == (1, 1 + 2 + 5, 16) and mine.shape == (1, 2 + 5, 16) and idle.shape == (1, 1 + 5, 16)
+
+
+# ---------------------------------------------------------------- the rim
+
+def test_what_meets_the_rim_is_counted_and_teaches_nothing(dipping):
+    mind, _sock, eco, hook = dipping
+    mind.step([_far(1), _rim_vec(3), _far(2), _rim_vec(21), _far(3)])
+    hook._pulse_cycle()
+    f = hook.intake_figures()
+    assert (f["rim_caught"], f["learned"]) == (2, 3) and eco._ng.node_count() == 25
+    links = _synapses(eco)
+    for k in range(10):
+        mind.step([_rim_vec(k)])
+        hook._pulse_cycle()
+    assert hook.intake_figures()["rim_caught"] == 12 and _synapses(eco) == links, "no link made or strengthened"
+    for i in range(22):
+        assert eco.get_context(_rim_vec(i))["recommendations"] == [], "a bucket aimed at a rim entry comes up empty"
+
+
+def test_a_rim_that_is_not_whole_means_no_dip_and_the_count_the_host_reads_says_so(dipping, tmp_path):
+    mind, sock, _eco, _hook = dipping
+    NGEcosystem.reset_instance("elmer")
+    eco = own._make_instance(tmp_path / "bare", rim=[])
+    hook = own._make_hook(eco, sock)
+    hook.take_bucket(mind.bucket())
+    mind.step([_far(1), _far(2)])
+    for _ in range(3):
+        hook._pulse_cycle()
+    f = hook.intake_figures()
+    assert (f["dips_rim_not_whole"], f["learned"], f["dips_that_learned_nothing"]) == (3, 0, 0) and eco._ng.node_count() == 0
+    assert sock._take_own_rows() is None, "nothing reaches the body either"
+    eco._ng._core.seed_constitutional(_rim())                         # the rim is whole now: the bucket kept its place
+    hook._pulse_cycle()
+    f = hook.intake_figures()
+    assert (f["dips_rim_not_whole"], f["learned"]) == (3, 2) and sock._take_own_rows()[1] == 2
+
+
+# ---------------------------------------------------------------- what Elmer holds
+
+def test_elmer_reaches_nothing_of_the_mind_through_what_it_holds(dipping):
+    """D2, C2 on the living objects, after real pulses. The walk goes INTO the bucket like into everything else."""
+    mind, _sock, _eco, hook = dipping
+    for k in range(3):
+        mind.step([_far(k), _far(50 + k)])
+        hook._pulse_cycle()
+    g = mind.g
+    minds = {id(x): n for n, x in (("the graph", g), ("its nodes", g.nodes), ("its links", g.synapses), ("its groups", g.hyperedges), ("its predictions", g._pb))}
+    of_the_mind = (type(g), type(g.nodes), type(g.synapses), type(g.hyperedges), type(g.nodes["n0"]))
+    seen, queue, buckets = {}, [hook], []
+    while queue:
+        x = queue.pop()
+        if id(x) in seen or isinstance(x, (types.ModuleType, type)):
+            continue
+        seen[id(x)] = x                                               # kept: an id is only an id while the object lives
+        assert id(x) not in minds and not isinstance(x, of_the_mind), "Elmer can reach %s" % minds.get(id(x), type(x))
+        if type(x).__name__ == "MindBucket":
+            buckets.append(x)
+        if isinstance(x, types.FunctionType):                         # its closure and defaults, not the module it was written in
+            queue.extend([x.__closure__, x.__defaults__, x.__dict__])
+        else:
+            queue.extend(r for r in gc.get_referents(x) if not (isinstance(r, dict) and "__builtins__" in r))
+    assert len(buckets) == 1 and buckets[0] is hook._bucket and len(seen) > 100, "the walk did reach the bucket, and into the hook"
+    # what the collector is not told of, a caller could still ask for: the bucket has one act, and its answer is counts
+    assert set(dir(buckets[0])) - set(dir(object())) == {"dip", "__module__"}
+    mind.step([_far(900)])
+    answer = buckets[0].dip(hook._bound)
+    assert all(type(v) in (int, bool) for v in answer.values()) and answer["learned"] == 1
+    for name in ("nodes", "mind", "graph", "step", "__dict__"):
+        with pytest.raises(AttributeError):
+            getattr(buckets[0], name)
+
+
+def test_elmers_code_only_dips_its_bucket():
+    """By program: the bucket is set where the host gives it, asked whether it is there, and dipped at one place."""
+    tree = own._tree("elmer_hook.py")
+    uses = [n for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "_bucket" and isinstance(n.ctx, ast.Load)]
+    compared = [n.left for n in ast.walk(tree) if isinstance(n, ast.Compare) and getattr(n.left, "attr", "") == "_bucket"]
+    dipped = [n.func.value for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "dip"]
+    assert len(dipped) == 1 and {id(u) for u in uses} == {id(x) for x in compared + dipped}
+    for rel in own._own_sources():
+        src = open(os.path.join(ROOT, rel)).read()
+        code = "\n".join(x for x in src.split("\n") if not x.lstrip().startswith("#"))
+        for word in ("StepCarrier", "take_in(", "MindConduitReader", "_carrier", "metrics:neurograph"):
+            if rel not in ("ng_salience_gate.py", "ng_tract_bridge.py", "core/myelination.py"):
+                assert word not in code, (rel, word)
+
+
+def test_there_is_one_call_site_and_it_is_on_the_pulse():
+    for word, where in (("_dip_into_the_mind", ["_pulse_cycle"]), ("dip", ["_dip_into_the_mind"]), ("bind_target", ["_dip_into_the_mind"]),
+                        ("encoder_rows", ["_rows_for_the_body"]), ("_rows_for_the_body", ["_dip_into_the_mind"])):
+        assert [(rel, fn) for rel in own._own_sources() for fn, _ in own._calls_of(own._tree(rel), word)] == [("elmer_hook.py", fn) for fn in where], word
+
+
+# ---------------------------------------------------------------- the novelty
+
+def test_the_novelty_is_the_share_of_the_dip_that_was_new_to_elmer(dipping):
+    mind, _sock, _eco, hook = dipping
+    assert hook._novelty is None, "nothing met yet: not known, not 'all is new'"
+    mind.step([_far(1), _far(2), _far(3), _far(4)])
+    hook._pulse_cycle()
+    assert hook._novelty == 1.0
+    mind.step([_far(1), _far(2), _far(3), _far(5)])
+    hook._pulse_cycle()
+    assert hook._novelty == 0.25 == hook._mind_status()["novelty_of_the_last_dip"]
+    hook._pulse_cycle()
+    assert hook._novelty == 0.25, "a dip that taught nothing says nothing of novelty"
+
+
+def test_a_full_substrate_cannot_tell_its_novelty_and_says_that(dipping):
+    mind, _sock, eco, hook = dipping
+    full = eco._ng._core.get_stats()["max_nodes"]
+    eco._ng._core.set_config_value("max_nodes", 24)
+    mind.step([_far(1), _far(2), _far(3)])
+    hook._pulse_cycle()
+    assert full > 24 and eco._ng.node_count() == 24 and hook.intake_figures()["learned"] == 3 and hook._novelty is None
+
+
+# ---------------------------------------------------------------- what is said
+
+def test_a_node_without_a_direction_and_one_the_core_refuses_are_counted(dipping):
+    mind, _sock, _eco, hook = dipping
+    mind.step([_far(1), None, np.ones(5, np.float32), np.full(DIM, np.nan, np.float32)])
+    hook._pulse_cycle()
+    f = hook.intake_figures()
+    assert (f["learned"], f["no_direction"], f["refused"]) == (1, 1, 2) and f["last_refusal"]
+
+
+def test_a_dip_that_raises_is_said_and_the_pulse_goes_on(rig, tmp_path, caplog):
+    _sock, eco, hook = rig
+    hook.take_bucket(types.SimpleNamespace(dip=lambda _c: 1 / 0))
+    _learn(eco, 1)
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        hook._pulse_cycle(), hook._pulse_cycle()
+    assert hook.intake_figures()["dip_failures"] == 2 and len(_errors(caplog)) == 1 and "ZeroDivisionError" in caplog.text
+    assert own._on_disk(tmp_path)[0] == 1, "the save after it ran"
+
+
+def test_without_a_body_it_learns_all_the_same(dipping):
+    mind, _sock, _eco, hook = dipping
+    hook._engine._socket_manager = own._Sockets(None)
+    mind.step([_far(1), _far(2)])
+    hook._pulse_cycle()
+    f = hook.intake_figures()
+    assert (f["learned"], f["dips_without_a_body"], f["dip_failures"]) == (2, 1, 0)
+
+
+def test_a_host_that_gives_no_bucket_gets_no_line_and_no_dip(rig, caplog):
+    _sock, _eco, hook = rig
+    with caplog.at_level(logging.WARNING, logger=elmer_hook.logger.name):
+        hook._pulse_cycle()
+    assert caplog.text == "" and hook._mind_status()["has_a_bucket"] is False and "dips" not in hook.intake_figures()
+
+
+@pytest.mark.parametrize("missing", elmer_hook._CORE_METHODS)
+def test_a_core_without_one_of_the_methods_is_said_once_by_its_name(rig, caplog, missing):
+    _sock, eco, hook = rig
+    eco._ng._core = types.SimpleNamespace(**{m: (lambda *a: None) for m in elmer_hook._CORE_METHODS if m != missing})
+    hook.take_bucket(object())
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        for _ in range(3):
+            hook._dip_into_the_mind()
+    said = _errors(caplog)
+    assert len(said) == 1 and "has no %s " % missing in said[0] and hook.intake_figures()["pulses_without_a_core"] == 3
+
+
+def test_a_substrate_not_on_the_rust_core_takes_nothing_and_says_it_once(rig, monkeypatch, tmp_path, caplog):
+    _sock, _eco, _hook = rig
+    monkeypatch.setenv("NG_LITE_RUST_CORE", "0")
+    NGEcosystem.reset_instance("elmer")
+    eco = own._make_instance(tmp_path / "py")
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        hook = own._make_hook(eco, None)
+        hook.take_bucket(object())
+        for _ in range(3):
+            hook._pulse_cycle()
+    said = _errors(caplog)
+    assert len(said) == 1 and "takes NOTHING from the mind" in said[0] and "NG_LITE_RUST_CORE" in said[0]
+
+
+def test_the_path_to_the_core_and_its_methods_stand():
+    """Fails when the vendored ng_ecosystem.py / ng_lite.py or the wheel changes what Elmer reads."""
+    assert all(callable(getattr(ng_tract._NGLiteCore, n, None)) for n in elmer_hook._CORE_METHODS)
+    assert "self._ng = NGLite(" in open(os.path.join(ROOT, "ng_ecosystem.py")).read()
+    assert "self._core = NGLiteCore(" in open(os.path.join(ROOT, "ng_lite.py")).read()
+
+
+# ---------------------------------------------------------------- beside a mind that goes on, and the stop
+
+def test_dips_beside_a_mind_that_steps_meet_every_node_and_the_stop_saves_what_the_last_one_taught(dipping, tmp_path):
+    mind, _sock, eco, hook = dipping
+    hook._resting_interval = 0.02
+    hook._pulse_thread = threading.Thread(target=hook._pulse_loop, daemon=True)
+    hook._pulse_thread.start()
+    for k in range(40):
+        mind.step([_far(k)])
+        time.sleep(0.005)
+    until = time.monotonic() + 30
+    while hook.intake_figures().get("learned", 0) < 40 and time.monotonic() < until:
+        time.sleep(0.01)
+    hook._engine = own._engine(eco)
+    assert hook.stop() is True and not hook._pulse_thread.is_alive()
+    f = hook.intake_figures()
+    assert f["learned"] == 40 == own._on_disk(tmp_path)[0] and f["dips"] > 2 and f["dip_failures"] == 0

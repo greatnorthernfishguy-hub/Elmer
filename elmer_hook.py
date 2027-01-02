@@ -19,6 +19,24 @@ stats() / health():
     and autonomic state.
 
 # ---- Changelog ----
+# [2027-01-02] DudeMan CC (Claude Opus 5.6, laptop; order "the bucket on the mind", D2 to D6, C3, C6, C8) -- Elmer's bucket dips into the mind
+#   What: (1) take_bucket(bucket): the host gives Elmer its own ng_tract.MindBucket, once. It is all Elmer holds of the mind, and dip(core) is all it can be asked.
+#         (2) _dip_into_the_mind(), one call on the pulse (LAW 8), after its other tasks: what fired in the mind since the last dip goes, in Rust, through Elmer's own
+#             Cricket rim into Elmer's ONE existing substrate. A rim that is not whole: no dip. The counts are the core's own (intake_figures()); the host says at
+#             ERROR what went wrong in them; here only what a count cannot say is said: no core to dip with, a dip that raised.
+#         (3) When a dip taught it something, the core writes its own nodes into the encoder's array (NGLiteCore.encoder_rows) and the body gets it.
+#         (4) Elmer's novelty is the share of its last dip's directions that were new to it (_novelty_of_the_dip). _bucket_commons_substrate(), which read
+#             metrics:neurograph:* out of the Commons, is REMOVED with its surprise formula: nobody deposits those on the laptop, and the mind's state is in the mind.
+#         (5) _look_at_the_load(), once: a saved state that was refused is one ERROR naming the file, and Elmer learns nothing in this run; one that the core loaded
+#             with something left out is one ERROR with the counts, and a copy of the file is kept before the first save.
+#         (6) _save_own_substrate(): the outcome count is taken once after the load and before each save, never read back out of the saved file (that unpacked the
+#             whole substrate into Python for one number); NGLite.save() is called as NGEcosystem.save() calls it, so its error is seen; a file that somebody else
+#             has written since is not written over.
+#         core/mind_conduit.py, the reader of a file, is deleted; the entries of 2026-12-29 to 31 below speak of it.
+#   Why:  Josh 2026-12-29: "Just deposits and buckets ... Anybody that needs something uses it's own bucket to extract it, and classify as needed."
+#   How:  the wheel's own calls; no vendored file touched. NOTHING READS THESE DEPOSITS AS INTENT YET (as before).
+#   TO BE REMOVED, NOT HERE: on the laptop nothing in the hosting process writes a tracts/*/elmer.tract (the bridges of other organs do, and Elmer alone is hosted),
+#         so _on_river_events() receives nothing there. It stays as it is in this build.
 # [2026-12-31 23:30] DudeMan CC (laptop; brief conduit1229; the executive's word of 2026-12-31) -- start() marks the hook started only when the engine is
 #   What: a start() that meets the background start still running answers already_started and leaves the mark to that start. Why: it set the
 #         mark at once, while the engine had no substrate yet. How: one look at the engine's own two flags. Standalone Elmer only: the host
@@ -259,8 +277,10 @@ def _elmer_health_surprise(m: dict) -> float:
 
 # What the core says it changed or left out of a saved state it loaded (NGLiteCore.get_stats()).
 _LEFT_OUT = ("nodes_left_out", "links_left_out", "prototypes_dropped", "rim_vectors_kept", "rim_nodes_restored", "rim_nodes_from_state")
-# What the intake calls on the core.
-_CORE_METHODS = ("bind_target", "take_in", "rim", "get_stats", "take_in_fields", "take_in_figures")
+# What the dip calls on the core.
+_CORE_METHODS = ("bind_target", "encoder_rows", "intake_figures", "counts", "rim", "get_stats")
+# What a direction is learned as leading to: the name this hook's River intake has always given a vector that brings none.
+_TARGET = "river:event"
 _STOP_WAIT_S = 20.0                         # how long stop() waits for this hook's own threads to end
 
 
@@ -315,12 +335,8 @@ class ElmerHook(OpenClawAdapter):
 
         self._started = False
 
-        # --- #329 Commons bucket + deposit: NG metrics in / Elmer health out ---
-        # Bucket: mirrors THC's _substrate_novelty pattern. Reads metrics:neurograph:*
-        # from Commons on each pulse — live substrate-health feed even when tracts dark.
-        # Deposit: salience-gated health assessments out → THC diagnosis + Immunis correlation.
-        self._commons_seen: set = set()
-        self._commons_substrate_novelty: float = 1.0  # EWMA, starts high (unknown=novel)
+        # --- #329 Commons deposit: Elmer health out ---
+        # Salience-gated health assessments → THC diagnosis + Immunis correlation.
         try:
             from ng_salience_gate import SalienceGate as _SG
             self._health_gate = _SG(
@@ -496,49 +512,18 @@ class ElmerHook(OpenClawAdapter):
         """
         # Drain tracts. Calls _on_river_events() for LAW 7-compliant absorption.
         self._drain_river()
-        # Bucket NG substrate metrics from the Commons (#329).
-        self._bucket_commons_substrate()
         # Deposit Elmer's substrate health to Commons for THC/Immunis (#329).
         self._deposit_health_to_commons()
-        # What Elmer learned goes to disk, whatever it was learned from.
+        # Elmer's own bucket dips into the mind, after them: a long dip can then never keep the pulse from its other tasks. The ONE call site; it lives on
+        # this pulse (LAW 8), not under a text turn.
+        self._dip_into_the_mind()
+        # What Elmer learned goes to disk: a task of its own, whatever it was learned from.
         self._save_own_substrate()
         self._owed()
 
     def _owed(self, now: bool = False) -> None:
         """What the quiet minutes held back of this hook's lines."""
         self._say.owed(now)
-
-    def _bucket_commons_substrate(self) -> None:
-        """Bucket NG substrate metrics from the Commons → _commons_substrate_novelty EWMA.
-
-        Mirrors THC's _bucket_commons_novelty(). Reads metrics:neurograph:* deposits
-        (salience-gated by NG's _metrics_gate, every ~2s on the autonomous pulse).
-        Updates _commons_substrate_novelty — an EWMA of substrate surprise visible to
-        health() and the operator. Fail-soft: bucket failures never break the pulse.
-        """
-        try:
-            from commons import get_commons
-            commons = get_commons()
-        except Exception:
-            return
-        if commons is None:
-            return
-        try:
-            recs = commons.bucket_recent(limit=50, with_metadata=True)
-        except Exception as exc:
-            logger.debug("Elmer Commons substrate bucket failed: %s", exc)
-            return
-        for target_id, _w, _r, meta in recs:
-            if not target_id.startswith("metrics:neurograph:") or target_id in self._commons_seen:
-                continue
-            self._commons_seen.add(target_id)
-            surprise = self._surprise_from_substrate_metric(meta)
-            if surprise is not None:
-                self._commons_substrate_novelty = (
-                    0.8 * self._commons_substrate_novelty + 0.2 * surprise
-                )
-        if len(self._commons_seen) > 4096:
-            self._commons_seen = set(list(self._commons_seen)[-2048:])
 
     def _deposit_health_to_commons(self) -> None:
         """Deposit Elmer's substrate health assessment to Commons (salience-gated).
@@ -564,26 +549,6 @@ class ElmerHook(OpenClawAdapter):
         except Exception as exc:
             logger.debug("Elmer health deposit failed: %s", exc)
 
-    @staticmethod
-    def _surprise_from_substrate_metric(meta) -> "Optional[float]":
-        """Extract NG's surprise ratio from a bucketed salience-gate metric deposit.
-
-        Mirrors THC's _surprise_from_metric() exactly. Producer is ng_salience_gate.py:
-          anomaly  → meta["signal"] (the surprise ratio from the gate's own signal)
-          nominal  → predictions_surprised / (predictions_confirmed + predictions_surprised)
-        """
-        if not isinstance(meta, dict):
-            return None
-        if meta.get("salience") == "anomaly" and "signal" in meta:
-            return float(meta["signal"])
-        agg = meta.get("aggregate") if meta.get("salience") == "nominal" else None
-        if isinstance(agg, dict):
-            c = agg.get("predictions_confirmed", 0)
-            s = agg.get("predictions_surprised", 0)
-            t = c + s
-            return (s / t) if t else 0.0
-        return None
-
     def _init_intake_state(self) -> None:
         """The River intake's counts, and what is known of the substrate's load and last save."""
         self._river_events_seen = 0           # events handed to _on_river_events
@@ -594,6 +559,10 @@ class ElmerHook(OpenClawAdapter):
         self._river_events_no_substrate = 0   # of those, because there was no substrate to take them in
         self._pulse_errors = 0                # pulse cycles that raised (ERROR)
         self._say = Say(logger)               # at once, then one line a minute per kind
+        self._bucket: Any = None                       # this organ's bucket on the mind, from the host (take_bucket); its one act is dip(core)
+        self._bound: Any = None                        # the core whose target was bound
+        self._dip_counts = {"dips_that_learned_nothing": 0, "dip_failures": 0, "pulses_without_a_core": 0, "dips_without_a_body": 0, "dip_ms_sum": 0, "dip_ms_max": 0}
+        self._novelty: Optional[float] = None          # of the last dip that taught something; None = not known
         self._load_seen = False                        # _look_at_the_load() has run
         self._load_left_out: Dict[str, int] = {}       # what the load left out of the saved state, by the core's names
         self._copy_owed = False                        # the file is copied before the first save
@@ -603,6 +572,62 @@ class ElmerHook(OpenClawAdapter):
         self._saved_outcomes: Optional[int] = None     # the outcome count of the saved file: the loaded one's, then the last save's
         self._saved_at: Optional[float] = None         # when this process last saved
         self._save_counts = {"substrate_saves": 0, "substrate_save_failures": 0, "substrate_save_ms_last": 0.0, "substrate_save_ms_max": 0.0}
+
+    def take_bucket(self, bucket: Any) -> None:
+        """The host gives Elmer its own bucket on the mind, once. From the next pulse on, Elmer dips it."""
+        self._bucket = bucket
+
+    def _dip_into_the_mind(self) -> None:
+        """One dip: what fired in the mind since the last one, through Elmer's own rim, into Elmer's own core. Rust does all of it; here are only counts."""
+        if self._bucket is None or not self._started:
+            return                                      # nobody gave one, or the engine is not up: the next dip has what fired since
+        c, core = self._dip_counts, self._core_of_the_substrate()
+        if core is None:
+            c["pulses_without_a_core"] += 1
+            return
+        t0 = time.monotonic()
+        try:
+            if core is not self._bound:
+                core.bind_target(_TARGET)
+                self._bound = core
+            before = core.counts()[0]
+            took = self._bucket.dip(core)
+            if took["learned"]:
+                self._novelty = self._novelty_of_the_dip(core, before, took["learned"])
+                self._rows_for_the_body(core)
+            elif took["rim_whole"] and not took["busy"]:
+                c["dips_that_learned_nothing"] += 1     # the mind did not step meanwhile, or nothing but the rim was met (LAW 8, C8: shown, not hidden)
+        except Exception as exc:
+            c["dip_failures"] += 1
+            self._say(logging.ERROR, "dip", "Elmer's bucket on the mind: a dip, or the rows after it, failed (%s: %s); %d failures so far", type(exc).__name__, exc, c["dip_failures"])
+        ms = int((time.monotonic() - t0) * 1000)
+        c["dip_ms_sum"] += ms
+        c["dip_ms_max"] = max(c["dip_ms_max"], ms)
+
+    @staticmethod
+    def _novelty_of_the_dip(core: Any, before: int, learned: int) -> Optional[float]:
+        """The share of the dip's directions that made a node Elmer did not have. None = it cannot be told: the core says how many nodes it holds, not how many
+        it made, and once it is full (max_nodes) a new one takes the place of an old one."""
+        now = core.counts()[0]
+        if now >= core.get_stats()["max_nodes"]:
+            return None
+        return round(min(1.0, max(0, now - before) / learned), 4)
+
+    def _rows_for_the_body(self, core: Any) -> None:
+        """Elmer's own nodes, written by its own core into the encoder's array, for the body's next cycle."""
+        manager = getattr(self._engine, "_socket_manager", None)
+        sock = manager.get_socket("elmer:proto_unibrain") if manager is not None else None
+        if sock is None:
+            self._dip_counts["dips_without_a_body"] += 1     # a state, not a loss: it was learned all the same
+            return
+        sock.rows_filled(core.encoder_rows(sock.rows_to_fill()))
+
+    def intake_figures(self) -> Dict[str, Any]:
+        """What Elmer's dips did in all: its own core's counts and this hook's. None of the mind's."""
+        out: Dict[str, Any] = dict(self._dip_counts)
+        if self._bound is not None:
+            out.update(self._bound.intake_figures())
+        return out
 
     def _look_at_the_load(self) -> None:
         """Once, when the engine is up and before anything is learned: what became of the saved substrate. Never raises.
@@ -631,7 +656,7 @@ class ElmerHook(OpenClawAdapter):
             logger.error("Elmer: what became of its saved substrate could not be told (%s: %s)", type(exc).__name__, exc)
 
     def _core_of_the_substrate(self, say: bool = True) -> Any:
-        """The Rust core of Elmer's ONE substrate instance, or None: the one place that reads it. Used by the intake, and by its look at the load.
+        """The Rust core of Elmer's ONE substrate instance, or None: the one place that reads it. Used by the dip, and by the look at the load.
 
         The clean form is a pass-through for these calls in ng_lite.py, at its canonical source in NeuroGraph (vendored: not patched here)."""
         core = getattr(getattr(getattr(self._engine, "_ecosystem", None), "_ng", None), "_core", None)
@@ -642,7 +667,7 @@ class ElmerHook(OpenClawAdapter):
                else "the core of Elmer's substrate has no %s (another ng_tract, or ng_lite.py changed)" % ", ".join(missing))
         if say and why != self._core_said:
             self._core_said = why
-            logger.error("Elmer hears NOTHING of what the mind does: %s", why)
+            logger.error("Elmer takes NOTHING from the mind: %s", why)
         return None
 
     def _file_mark(self) -> Any:
@@ -706,8 +731,8 @@ class ElmerHook(OpenClawAdapter):
             out["substrate_save_error"] = type(exc).__name__
         return out
 
-    def _conduit_status(self) -> Dict[str, Any]:
-        """Counts only: what came from the mind, what became of it, and what the River intake did with events."""
+    def _mind_status(self) -> Dict[str, Any]:
+        """Counts only: what Elmer's dips did, what the River intake did with events, and the substrate's load and save."""
         out: Dict[str, Any] = {
             "events_seen": self._river_events_seen,
             "embeddings_deposited": self._river_events_deposited,
@@ -716,7 +741,13 @@ class ElmerHook(OpenClawAdapter):
             "events_not_taken_in": self._river_events_failed,
             "events_without_a_substrate": self._river_events_no_substrate,
             "pulse_errors": self._pulse_errors,
+            "has_a_bucket": self._bucket is not None,
+            "novelty_of_the_last_dip": self._novelty,
+            "load_left_out": dict(self._load_left_out),
         }
+        out.update(self.intake_figures())
+        if self._bound is not None:
+            out["rim"] = self._bound.rim()
         out.update(self._substrate_save_status())
         try:
             manager = getattr(self._engine, "_socket_manager", None)
@@ -891,7 +922,7 @@ class ElmerHook(OpenClawAdapter):
             return not alive
         pulse = getattr(self, "_pulse_thread", None)
         if pulse is not None and pulse.name in alive:
-            logger.error("Elmer: the pulse did not end within %.0f s: nothing is saved and nothing torn down under it; the last verified "
+            logger.error("Elmer: the pulse did not end within %.0f s: nothing is saved and nothing torn down under it; the last good "
                          "save of its substrate: %s", _STOP_WAIT_S, self._last_save_said())
             return False
         self._save_own_substrate()                      # first: ending the body can take long
@@ -1035,7 +1066,7 @@ class ElmerHook(OpenClawAdapter):
         pipelines = h.get("pipelines") or {}
         return {
             "started": True,
-            "mind_conduit": self._conduit_status(),
+            "the_mind": self._mind_status(),
             "autonomic_state": h.get("autonomic_state", "PARASYMPATHETIC"),
             "process_count": h.get("process_count", 0),
             "proto_unibrain": sockets.get("elmer:proto_unibrain", {}).get("status", "offline"),
@@ -1065,6 +1096,6 @@ class ElmerHook(OpenClawAdapter):
             },
             "autonomic_state": self._arousal(),
             "coherence_status": health_signal.coherence_status,
-            "commons_substrate_novelty": round(self._commons_substrate_novelty, 4),
+            "novelty_of_the_last_dip": self._novelty,       # None = not known (_novelty_of_the_dip)
             "ecosystem": self.stats(),
         }

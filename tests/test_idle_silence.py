@@ -2,12 +2,8 @@
 Tests for E1 (2026-10-12): protoUniBrain's idle cycles are silence for Flow-Lenia F1.
 
 # ---- Changelog ----
-# [2026-12-29 22:12] DudeMan CC (laptop; brief conduit1229 addendum 15) -- the entry reaches the socket from the intake (offer_entry), the
-#   file being read by core/mind_conduit.py; what is asserted is unchanged.
-# [2026-12-29 13:28] DudeMan CC (Claude Fable 5.2, laptop; brief conduit1229 PART B) -- the River here is the mind's conduit
-#   What: the fixture writes a real step entry on tracts/neurograph/proto_unibrain.tract (was: a fake Commons row).
-#   Why:  the proto reads its own mind's conduit, not the Commons. A cycle with a new entry is traffic, one without
-#         is silence, as before.
+# [2027-01-02] DudeMan CC (Claude Opus 5.6, laptop; order "the bucket on the mind") -- Elmer's own nodes are traffic too, once after each dip that taught it
+#   something; with what the Commons brought they go in ONE forward. What was asserted is unchanged.
 # [2026-10-12] Claude Code (Opus 5.5, lane f1-idle-silence; Josh 2026-10-12 "E1 for now") — created
 #   What: process() opens the engine's capture_context(traffic=...) with traffic=False when the River delivered
 #         nothing this cycle (the encoder's idle filler) and traffic=True when it delivered entries; an engine
@@ -20,7 +16,6 @@ Tests for E1 (2026-10-12): protoUniBrain's idle cycles are silence for Flow-Leni
 """
 
 import contextlib
-import os
 import sys
 import types
 
@@ -31,41 +26,31 @@ torch = pytest.importorskip("torch")
 
 import core.proto_brain_socket as pbs  # noqa: E402
 from core.base_socket import GraphSnapshot  # noqa: E402
-from core.mind_conduit import MindConduitReader  # noqa: E402
+from tests.test_river_feed import _FakeCommons  # noqa: E402
 
 
 @pytest.fixture
-def medium(monkeypatch, tmp_path):
-    """[2026-12-29] the River the proto reads is the mind's own conduit: returns add(timestep), which writes one
-    step entry with the real wheel under a made-up ET_TRACTS_DIR."""
-    import msgpack
-    import ng_tract
-    monkeypatch.setenv("ET_TRACTS_DIR", str(tmp_path / "tracts"))
-    tract = str(tmp_path / "tracts" / "neurograph" / "proto_unibrain.tract")
-    os.makedirs(os.path.dirname(tract))
+def medium(monkeypatch):
+    m = _FakeCommons()
+    commons_mod = types.ModuleType("commons")
+    commons_mod.get_commons = lambda config=None: m
+    monkeypatch.setitem(sys.modules, "commons", commons_mod)
+    embed_mod = types.ModuleType("ng_embed")
+    embed_mod.embed = lambda text: np.ones(768, dtype=np.float32)
+    monkeypatch.setitem(sys.modules, "ng_embed", embed_mod)
     monkeypatch.setattr(pbs, "_torch", torch)
-
-    def add(timestep, sock):
-        raw = msgpack.packb({"timestep": timestep, "fired_node_ids": ["n"], "fired_hyperedge_ids": [],
-                             "synapses_pruned": 0, "synapses_sprouted": 0, "predictions_confirmed": 0,
-                             "predictions_surprised": 0}, use_bin_type=True)
-        ng_tract.deposit_topology(raw, "neurograph", [tract])
-        reader = MindConduitReader()                       # what the intake does: read, acknowledge, offer the newest
-        assert reader.begin()
-        for frame in reader.frames():
-            reader.ack(frame)
-            sock.offer_entry(frame.entry)
-        reader.close()
-
-    return types.SimpleNamespace(add=add)
+    return m
 
 
 class _Brain:
     def __init__(self):
         self.seen = []
 
-        def encoder(topology_delta=None, outcome_embeddings=None, autonomic_state=None):
-            self.seen.append(0 if topology_delta is None else 1)
+        self.rows = []
+
+        def encoder(topology_delta=None, outcome_embeddings=None, autonomic_state=None, own_rows=None, n_own_rows=0):
+            self.seen.append(0 if outcome_embeddings is None else len(outcome_embeddings))
+            self.rows.append(None if own_rows is None else (own_rows[1:1 + n_own_rows, 4].tolist()))
             return torch.zeros(1, 3, 8)
 
         def body(**kw):
@@ -119,8 +104,8 @@ def test_idle_cycle_is_captured_as_silence_and_river_cycle_as_traffic(medium):
     s = _socket(eng)
     snap = GraphSnapshot.empty()
     s.process(snap, {})                                   # empty River: the encoder's idle filler
-    medium.add(7, s)
-    s.process(snap, {})                                   # one step of the mind on the conduit
+    medium.add("cc:experience:a", 100.0, {"text": "a real turn"}, None)
+    s.process(snap, {})                                   # one River entry
     s.process(snap, {})                                   # nothing new again
     assert s._brain.seen == [0, 1, 0]
     assert eng.captures == [False, True, False]
@@ -133,3 +118,40 @@ def test_engine_without_traffic_keyword_keeps_the_old_call(medium):
     s.process(GraphSnapshot.empty(), {})
     assert eng.captures == ["old"]
     assert s._error_count == 0
+
+
+def _learned(sock, *often):
+    """What the hook does after a dip that taught something: the core writes its nodes into the socket's own array."""
+    a = sock.rows_to_fill()
+    a[:] = 0
+    a[1:1 + len(often), 4] = often
+    sock.rows_filled(len(often))
+
+
+def test_elmers_own_nodes_are_traffic_once_and_go_in_one_forward_with_the_commons(medium):
+    eng = _Engine()
+    s = _socket(eng)
+    snap = GraphSnapshot.empty()
+    s.process(snap, {})                                   # neither
+    _learned(s, 0.5, 0.25)
+    s.process(snap, {})                                   # only what Elmer learned
+    s.process(snap, {})                                   # nothing learned since: silence
+    _learned(s, 0.5)
+    _learned(s, 0.75, 0.5)                                # two dips before the next cycle: the later one stands
+    medium.add("cc:experience:tool", 100.0, {"text": "a tool result"}, None)
+    s.process(snap, {})                                   # both, in one forward
+    assert s._brain.seen == [0, 0, 0, 1] and s._brain.rows == [None, [0.5, 0.25], None, [0.75, 0.5]]
+    assert eng.captures == [False, True, False, True] and s._error_count == 0
+
+
+def test_the_array_in_the_encoders_hands_is_not_written_and_none_is_made_anew(medium):
+    s = _socket(_Engine())
+    arrays = {id(a) for a in (s._rows_fill, s._rows_ready, s._rows_read)}
+    _learned(s, 0.5)
+    got, n = s._take_own_rows()
+    kept = got.copy()
+    for k in range(4):
+        _learned(s, 0.1 * k, 0.2)
+        assert np.array_equal(got, kept) and n == 1
+    assert s._take_own_rows()[1] == 2 and s._take_own_rows() is None
+    assert {id(a) for a in (s._rows_fill, s._rows_ready, s._rows_read)} == arrays and len(arrays) == 3
