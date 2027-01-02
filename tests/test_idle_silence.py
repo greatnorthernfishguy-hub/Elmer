@@ -174,30 +174,52 @@ def test_a_reader_waits_for_the_lock_of_an_exchange(medium):
     assert got[0][1] == 1
 
 
-def test_two_readers_beside_a_writer_see_only_whole_writes(medium):
+def test_two_reader_threads_keep_what_they_took_through_the_order_that_broke_it(medium):
+    """Coordinated, not hoped for: in every round A takes, the writer writes, B takes, the writer writes twice and begins a third; then both look at what they hold."""
     import threading
-    s, stop, bad, got = _socket(_Engine()), threading.Event(), [], []
+    s, rounds, bad, seen = _socket(_Engine()), 200, [], []
+    at = threading.Barrier(3, timeout=30)
 
-    def read():
-        while not stop.is_set():
-            own = s._take_own_rows()
-            if own is not None:
-                rows, _n = own
-                first = rows[1:, 4].copy()
-                for _ in range(20):
-                    if not (rows[1:, 4] == first[0]).all():
-                        bad.append(rows[1:, 4].copy())
-                got.append(first[0])
-    readers = [threading.Thread(target=read) for _ in range(2)]
-    for t in readers:
+    def write(value, rows=slice(1, None)):
+        s.rows_to_fill()[rows, 4] = value
+        if rows == slice(1, None):
+            s.rows_filled(64)
+
+    def reader(me):
+        for r in range(rounds):
+            held = None
+            for turn in ("A", "B"):
+                at.wait()                                 # the writer has written
+                if me == turn:
+                    held = s._take_own_rows()[0]
+                at.wait()                                 # this one has taken
+            at.wait()                                     # two more writes, and half of a third
+            want = r * 10 + (1 if me == "A" else 2)
+            (seen if (held[1:, 4] == want).all() else bad).append((me, r, held[1, 4], held[64, 4]))
+            at.wait()
+
+    def guarded(me):
+        try:
+            reader(me)
+        except BaseException as exc:  # noqa: BLE001 -- a reader that dies must not leave the others waiting
+            bad.append((me, repr(exc)))
+            at.abort()
+    threads = [threading.Thread(target=guarded, args=(me,), daemon=True) for me in "AB"]
+    for t in threads:
         t.start()
-    for k in range(1, 3001):
-        s.rows_to_fill()[1:, 4] = k
-        s.rows_filled(64)
-    stop.set()
-    for t in readers:
-        t.join()
-    assert bad == [] and len(got) > 1 and len(set(got)) == len(got), "no write was given to both"
+    try:
+        for r in range(rounds):
+            for k in (1, 2):
+                write(r * 10 + k)
+                at.wait(), at.wait()
+            write(r * 10 + 3), write(r * 10 + 4)
+            write(r * 10 + 5, slice(1, 33))
+            at.wait(), at.wait()
+    except threading.BrokenBarrierError:
+        pass
+    for t in threads:
+        t.join(30)
+    assert bad == [] and len(seen) == 2 * rounds
 
 
 def test_every_array_lent_to_the_core_owns_its_data_and_is_what_encoder_rows_takes(medium):

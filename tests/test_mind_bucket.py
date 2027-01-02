@@ -216,13 +216,14 @@ def test_a_rim_that_is_not_whole_means_no_dip_and_is_counted_for_the_host(dippin
 # ---------------------------------------------------------------- what Elmer holds
 
 def _holders_of(roots, start):
-    """Every object that can be reached from `start` and refers to one of `roots` ({name: object}) directly: a sorted list of (type of the holder, name).
+    """Every object that can be reached from `start` and refers to one of `roots` ({name: object}) directly: {(id of the holder, name): the holder}. The
+    holders are kept by the answer, so an id in it stays that object's own.
 
     FOLLOWED: whatever the collector is told of, through everything: attributes, containers, closures, defaults, classes, modules and their globals (so from any
     function the walk gets to sys.modules and nearly the whole process). NOT FOLLOWED: out of the mind's own objects; a reference held in Rust or C that the
     collector is not told of (the bucket's own hold on the table is one: what it gives away is the next test's); weak references; what only a running
     thread's stack holds; the walk's own lists."""
-    ids, seen, kept, queue, found = {id(x): n for n, x in roots.items()}, set(), [], [start], []
+    ids, seen, kept, queue, found = {id(x): n for n, x in roots.items()}, set(), [], [start], {}
     seen.update(map(id, (seen, kept, queue, found, ids, roots, sys._getframe())))
     while queue:
         x = queue.pop()
@@ -233,35 +234,42 @@ def _holders_of(roots, start):
         if id(x) in ids:
             continue
         refs = gc.get_referents(x)
-        found += [(type(x).__name__, ids[id(r)]) for r in refs if id(r) in ids]
+        found.update(((id(x), ids[id(r)]), x) for r in refs if id(r) in ids)
         queue.extend(refs)
-    return sorted(found), len(seen)
+    return found, len(seen)
 
 
 def test_the_new_wiring_adds_no_reference_to_the_mind_beyond_the_bucket(not_yet_given):
     """Review 8, medium 3. NOT "Elmer cannot reach the mind": in the hosted process it can, by the body it lends to the Tonic
     (hook._engine._brain_switcher._tonic_engines[*]._graph), which is older and was ruled proper on 2026-09-24. That wiring is made here too. What is shown: the
-    objects that refer to the mind's graph, its stores or its predictions are the same before the bucket is given and after real dips with it."""
+    objects that refer to the mind's graph, its stores or its predictions are THE SAME OBJECTS, each to the same root, before the bucket is given and after real
+    dips with it: one that took another's place, of whatever type, would show."""
     mind, hook = not_yet_given
 
     class TonicEngine:
         def __init__(self, graph):
             self._graph = graph
-    hook._engine._brain_switcher = types.SimpleNamespace(_tonic_engines=[TonicEngine(mind.g)])
+    lent = TonicEngine(mind.g)
+    hook._engine._brain_switcher = types.SimpleNamespace(_tonic_engines=[lent])
     g = mind.g
     roots = {"graph": g, "nodes": g.nodes, "links": g.synapses, "groups": g.hyperedges, "predictions": g._pb}
     for k in range(2):
         mind.step([_far(k)])
         hook._pulse_cycle()
     before, size = _holders_of(roots, hook)
-    assert ("TonicEngine", "graph") in before and size > 10000, "the walk does find the lending, and goes through the modules"
+    assert (id(lent), "graph") in before and size > 10000, "the walk does find the lending, and goes through the modules"
     hook.take_bucket(mind.bucket())
     for k in range(3):
         mind.step([_far(10 + k), _far(50 + k)])
         hook._pulse_cycle()
     assert hook.intake_figures()["learned"] == 6, "real dips"
     after, _size = _holders_of(roots, hook)
-    assert after == before
+    other = [(type(h).__name__, name) for key in after.keys() ^ before.keys() for name, h in [(key[1], (after.get(key) or before.get(key)))]]
+    assert other == [], "came or went"
+    # and the comparison sees a holder that only takes another's place
+    hook._engine._brain_switcher._tonic_engines[0] = TonicEngine(mind.g)
+    swapped, _size = _holders_of(roots, hook)
+    assert {(type(h).__name__, n) for (_i, n), h in swapped.items()} == {(type(h).__name__, n) for (_i, n), h in after.items()} and swapped.keys() != after.keys()
 
 
 def test_the_bucket_gives_nothing_of_the_mind_to_who_holds_it(dipping):
