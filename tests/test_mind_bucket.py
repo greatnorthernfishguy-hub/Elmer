@@ -267,7 +267,7 @@ def test_the_new_wiring_adds_no_reference_to_the_mind_beyond_the_bucket(not_yet_
 def test_the_bucket_gives_nothing_of_the_mind_to_who_holds_it(dipping):
     """Its hold on the table is in Rust and the collector is not told of it; so: what it can be asked."""
     mind, _sock, _eco, hook = dipping
-    bucket = hook._bucket
+    bucket, _why = hook._intake
     hook._pulse_cycle()
     assert set(dir(bucket)) - set(dir(object())) == {"dip", "__module__"} and [x for x in gc.get_referents(bucket) if x is not type(bucket)] == []
     mind.step([_far(900)])
@@ -279,12 +279,18 @@ def test_the_bucket_gives_nothing_of_the_mind_to_who_holds_it(dipping):
 
 
 def test_elmers_code_only_dips_its_bucket():
-    """By program: the bucket is set where the host gives it, asked whether it is there, and dipped at one place."""
+    """By program: the state that holds the bucket is read whole in the pulse and in the status; there the bucket is asked whether it is there, and dipped at one place."""
     tree = own._tree("elmer_hook.py")
-    uses = [n for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "_bucket" and isinstance(n.ctx, ast.Load)]
-    compared = [n.left for n in ast.walk(tree) if isinstance(n, ast.Compare) and getattr(n.left, "attr", "") == "_bucket"]
-    dipped = [n.func.value for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "dip"]
-    assert len(dipped) == 1 and {id(u) for u in uses} == {id(x) for x in compared + dipped}
+    touch = {fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
+             for n in ast.walk(fn) if isinstance(n, ast.Attribute) and n.attr == "_intake"}
+    assert touch == {"_init_intake_state", "take_bucket", "no_bucket", "_dip_into_the_mind", "_mind_status"}
+    for name, dips in (("_dip_into_the_mind", 1), ("_mind_status", 0)):
+        fn = next(f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name == name)
+        assert sum(isinstance(n, ast.Attribute) and n.attr == "_intake" for n in ast.walk(fn)) == 1, "one snapshot"
+        uses = [n for n in ast.walk(fn) if isinstance(n, ast.Name) and n.id == "bucket" and isinstance(n.ctx, ast.Load)]
+        compared = [n.left for n in ast.walk(fn) if isinstance(n, ast.Compare) and getattr(n.left, "id", "") == "bucket"]
+        dipped = [n.func.value for n in ast.walk(fn) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "dip"]
+        assert len(dipped) == dips and {id(u) for u in uses} == {id(x) for x in compared + dipped}
     for rel in own._own_sources():
         src = open(os.path.join(ROOT, rel)).read()
         code = "\n".join(x for x in src.split("\n") if not x.lstrip().startswith("#"))
@@ -417,7 +423,7 @@ def test_a_body_that_comes_before_elmer_knows_anything_gets_no_news(dipping):
 def test_the_pulses_before_the_hand_over_say_nothing_and_a_host_that_gives_none_is_one_error(dipping, caplog):
     """Review 8, 1 and 6. The pulse starts with the hook; the host speaks later."""
     mind, _sock, _eco, hook = dipping
-    bucket, hook._bucket = hook._bucket, None
+    (bucket, _), hook._intake = hook._intake, (None, "")
     with caplog.at_level(logging.INFO, logger=elmer_hook.logger.name):
         mind.step([_far(1)])
         hook._pulse_cycle(), hook._pulse_cycle()
@@ -429,6 +435,37 @@ def test_the_pulses_before_the_hand_over_say_nothing_and_a_host_that_gives_none_
     hook.take_bucket(bucket)
     hook._pulse_cycle()
     assert hook.intake_figures()["learned"] == 1, "what fired since the bucket was made"
+
+
+def test_the_bucket_and_the_reason_for_none_change_together_both_ways(dipping, caplog):
+    """(C)"""
+    mind, _sock, _eco, hook = dipping
+    told = lambda: (hook._mind_status()["has_a_bucket"], hook._mind_status()["why_no_bucket"])  # noqa: E731
+    mind.step([_far(1)])
+    hook._pulse_cycle()
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        hook.no_bucket("the table was lost")                          # it had one
+        mind.step([_far(2)])
+        hook._pulse_cycle(), hook._pulse_cycle()
+        assert hook.intake_figures()["dips"] == 1 and told() == (False, "the table was lost") and len(_errors(caplog)) == 1
+        hook.take_bucket(mind.bucket())
+        mind.step([_far(3)])
+        hook._pulse_cycle()
+        assert hook.intake_figures()["dips"] == 2 and hook.intake_figures()["learned"] == 2 and told() == (True, "")
+        hook.no_bucket("the table was lost")
+        hook._pulse_cycle()
+    assert len(_errors(caplog)) == 2, "a second time it is said again"
+
+
+def test_a_pulse_goes_on_with_the_state_it_read(rig, caplog):
+    """(C) The host takes the bucket away in the middle of a dip: this pulse ends with the one it read, the next has none."""
+    _sock, _eco, hook = rig
+    hook.take_bucket(types.SimpleNamespace(dip=lambda _c: hook.no_bucket("gone") or dict(learned=0, new=0, rim_whole=False, busy=True)))
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        hook._pulse_cycle()
+        assert _errors(caplog) == [] and hook.intake_figures()["dip_failures"] == 0
+        hook._pulse_cycle()
+    assert len(_errors(caplog)) == 1 and "gone" in _errors(caplog)[0]
 
 
 def test_a_host_that_gives_no_bucket_gets_no_line_and_no_dip(rig, caplog):
