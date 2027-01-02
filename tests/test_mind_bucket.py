@@ -301,7 +301,7 @@ def test_elmers_code_only_dips_its_bucket():
 
 def test_there_is_one_call_site_and_it_is_on_the_pulse():
     for word, where in (("_dip_into_the_mind", ["_pulse_cycle"]), ("dip", ["_dip_into_the_mind"]), ("bind_target", ["_dip_into_the_mind"]),
-                        ("encoder_rows", ["_rows_for_the_body"]), ("_rows_for_the_body", ["_dip_into_the_mind"])):
+                        ("encoder_rows", ["_rows_for_the_body"]), ("_rows_for_the_body", ["_pulse_cycle"])):
         assert [(rel, fn) for rel in own._own_sources() for fn, _ in own._calls_of(own._tree(rel), word)] == [("elmer_hook.py", fn) for fn in where], word
 
 
@@ -411,6 +411,41 @@ def test_a_fill_that_fails_leaves_the_rows_owed(dipping, caplog):
     assert len(_errors(caplog)) == 1 and hook.intake_figures()["learned"] == 1 and sock._take_own_rows() is None
     sock.rows_to_fill = real
     hook._pulse_cycle()                                               # nothing new was learned
+    assert sock._take_own_rows()[1] == 1
+
+
+def test_rows_that_are_owed_reach_the_body_while_every_dip_fails(dipping, caplog):
+    """(D) The dip learned, no body was there; then one comes and the dips begin to fail."""
+    mind, sock, eco, hook = dipping
+    hook._engine._socket_manager = own._Sockets(None)
+    mind.step([_far(1), _far(2)])
+    hook._pulse_cycle()
+    hook.take_bucket(types.SimpleNamespace(dip=lambda _c: 1 / 0))
+    hook._engine._socket_manager = own._Sockets(sock)
+    with caplog.at_level(logging.ERROR, logger=elmer_hook.logger.name):
+        hook._pulse_cycle()
+        assert sock._take_own_rows()[1] == 2
+        hook._pulse_cycle(), hook._pulse_cycle()
+    f = hook.intake_figures()
+    assert sock._take_own_rows() is None and (f["dip_failures"], f["row_failures"]) == (3, 0), "given once"
+
+
+def test_a_rim_that_is_no_longer_whole_keeps_owed_rows_back(dipping):
+    """(D) as for a dip."""
+    mind, sock, _eco, hook = dipping
+    mind.step([_far(1)])
+    hook._pulse_cycle()
+    sock._take_own_rows()
+    real, hook._rows_owed = hook._bound, True
+
+    class Short:
+        rim = staticmethod(lambda: (22, 21))
+        encoder_rows = staticmethod(lambda _a: pytest.fail("the encoder's read was made"))
+    hook._bound = Short()
+    hook._rows_for_the_body()
+    assert hook._rows_owed is True and hook._dip_counts["row_failures"] == 0
+    hook._bound = real
+    hook._rows_for_the_body()
     assert sock._take_own_rows()[1] == 1
 
 

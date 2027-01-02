@@ -22,6 +22,8 @@ stats() / health():
 # [2027-01-02 05:10] DudeMan CC (Claude Opus 5.6, laptop; the closing round on the hosts) -- the bucket and the reason for none are one state; owed rows need no good dip
 #   What: (C) take_bucket() and no_bucket() each put a whole new (bucket, why) in place, and a pulse and the status read it once. Before, no_bucket() left an earlier
 #         bucket in use, and a later good hand-over left the old reason in the status.
+#         (D) _rows_for_the_body() is a step of its own on the pulse, after the dip: rows that are owed go to the body also when dips fail, behind the same whole rim.
+#         It was inside the dip's try, so dips that kept failing held them back for ever.
 # [2027-01-02 03:50] DudeMan CC (Claude Opus 5.6, laptop; outside review 8) -- the pulse ends before its host saves; the rows wait for the body; no quiet missing bucket
 #   What: stop_pulse(wait_s): the pulse is asked to end and waited for, nothing is torn down: the host calls it before it saves the mind and the Commons, stop() later.
 #         The rows for the body's encoder are owed from the dip that learned (or the body that came, or was replaced) until they are in that body's array
@@ -529,6 +531,7 @@ class ElmerHook(OpenClawAdapter):
         # Elmer's own bucket dips into the mind, after them: a long dip can then never keep the pulse from its other tasks. The ONE call site; it lives on
         # this pulse (LAW 8), not under a text turn.
         self._dip_into_the_mind()
+        self._rows_for_the_body()
         # What Elmer learned goes to disk: a task of its own, whatever it was learned from.
         self._save_own_substrate()
         self._owed()
@@ -575,7 +578,7 @@ class ElmerHook(OpenClawAdapter):
         self._intake: Tuple[Any, str] = (None, "")
         self._none_said: Any = None                    # the state whose reason has been said
         self._bound: Any = None                        # the core whose target was bound
-        self._dip_counts = {"dips_that_learned_nothing": 0, "dip_failures": 0, "pulses_without_a_core": 0, "pulses_rows_waited_for_a_body": 0, "dip_ms_sum": 0, "dip_ms_max": 0}
+        self._dip_counts = {"dips_that_learned_nothing": 0, "dip_failures": 0, "pulses_without_a_core": 0, "pulses_rows_waited_for_a_body": 0, "row_failures": 0, "dip_ms_sum": 0, "dip_ms_max": 0}
         self._rows_owed = False                        # Elmer learned something that the body's encoder has not been given
         self._rows_body: Any = lambda: None            # the body that was given rows last (a weak reference: the body is not kept by it)
         self._novelty: Optional[float] = None          # of the last pulse's dip: new / learned; None = not known (it taught nothing)
@@ -623,28 +626,39 @@ class ElmerHook(OpenClawAdapter):
                 self._rows_owed = True
             elif took["rim_whole"] and not took["busy"]:
                 c["dips_that_learned_nothing"] += 1     # the mind did not step meanwhile, or nothing but the rim was met (LAW 8, C8: shown, not hidden)
-            if took["rim_whole"]:
-                self._rows_for_the_body(core)
         except Exception as exc:
             c["dip_failures"] += 1
-            self._say(logging.ERROR, "dip", "Elmer's bucket on the mind: a dip, or the rows after it, failed (%s: %s); %d failures so far", type(exc).__name__, exc, c["dip_failures"])
+            self._say(logging.ERROR, "dip", "Elmer's bucket on the mind: a dip failed (%s: %s); %d failures so far", type(exc).__name__, exc, c["dip_failures"])
         ms = int((time.monotonic() - t0) * 1000)
         c["dip_ms_sum"] += ms
         c["dip_ms_max"] = max(c["dip_ms_max"], ms)
 
-    def _rows_for_the_body(self, core: Any) -> None:
+    def _rows_for_the_body(self) -> None:
         """Elmer's own nodes, written by its own core into the encoder's array, for the body's next cycle: when they are owed, and to a body that has had none
-        (just attached, or put in the place of another). A fill that raises leaves them owed."""
+        (just attached, or put in the place of another). Whether the last dip succeeded does not matter; the rim must be whole, as for a dip. A fill that raises
+        leaves them owed. Nothing before the first dip: a host that gives no bucket has none of this."""
+        core = self._bound
+        if core is None:
+            return
         manager = getattr(self._engine, "_socket_manager", None)
         sock = manager.get_socket("elmer:proto_unibrain") if manager is not None else None
         if sock is None:
             self._dip_counts["pulses_rows_waited_for_a_body"] += self._rows_owed     # a state, not a loss: they go to the body that comes
             return
-        if self._rows_owed or self._rows_body() is not sock:
+        if not self._rows_owed and self._rows_body() is sock:
+            return
+        try:
+            seeded, present = core.rim()
+            if not seeded or present != seeded:
+                return
             n = core.encoder_rows(sock.rows_to_fill())
             if n:                                       # a substrate with nothing of its own yet is no news for the body
                 sock.rows_filled(n)
             self._rows_owed, self._rows_body = False, weakref.ref(sock)
+        except Exception as exc:
+            self._dip_counts["row_failures"] += 1
+            self._say(logging.ERROR, "rows", "Elmer's own nodes could not be written for its body (%s: %s); they stay owed; %d failures so far", type(exc).__name__, exc,
+                      self._dip_counts["row_failures"])
 
     def intake_figures(self) -> Dict[str, Any]:
         """What Elmer's dips did in all: its own core's counts and this hook's. None of the mind's."""
